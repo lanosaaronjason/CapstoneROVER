@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>IronScout – {% block title %}Dashboard{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"/>
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+
+{% if session.operator_id %}
+<div class="app-shell">
+  <!-- Mobile sidebar backdrop -->
+  <div id="sidebarBackdrop" onclick="closeSidebar()"
+       style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:199;"></div>
+
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="20" cy="20" r="18" stroke="#FF4500" stroke-width="2"/>
+          <circle cx="20" cy="20" r="6" fill="#FF4500"/>
+          <line x1="20" y1="2" x2="20" y2="10" stroke="#FF4500" stroke-width="2.5" stroke-linecap="round"/>
+          <line x1="20" y1="30" x2="20" y2="38" stroke="#FF4500" stroke-width="2.5" stroke-linecap="round"/>
+          <line x1="2" y1="20" x2="10" y2="20" stroke="#FF4500" stroke-width="2.5" stroke-linecap="round"/>
+          <line x1="30" y1="20" x2="38" y2="20" stroke="#FF4500" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <span class="brand-name">IronScout</span>
+    </div>
+
+    <nav class="sidebar-nav">
+      <a href="{{ url_for('dashboard') }}" class="nav-item {% if request.endpoint=='dashboard' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        Dashboard
+      </a>
+      <a href="{{ url_for('missions') }}" class="nav-item {% if request.endpoint in ['missions','monitor'] %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        Missions
+      </a>
+      <a href="{{ url_for('reports') }}" class="nav-item {% if request.endpoint=='reports' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        Reports
+      </a>
+      {% if session.role == 'Admin' %}
+      <a href="{{ url_for('admin') }}" class="nav-item {% if request.endpoint=='admin' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        User Management
+      </a>
+      {% endif %}
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="user-badge">
+        <div class="user-avatar">{{ session.name[0].upper() }}</div>
+        <div class="user-info">
+          <span class="user-name">{{ session.name }}</span>
+          <span class="user-role">{{ session.role }}</span>
+        </div>
+      </div>
+      <a href="{{ url_for('logout') }}" class="logout-btn" title="Logout">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main-content">
+    <header class="top-bar">
+      <button class="sidebar-toggle" onclick="toggleSidebar()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="top-bar-title">{% block page_title %}{% endblock %}</div>
+      <div class="top-bar-right">
+        <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Toggle dark/light mode">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <!-- Moon icon (shown in dark mode) -->
+            <path id="moonIcon" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" style="display:block"/>
+            <!-- Sun icon (shown in light mode) -->
+            <circle id="sunIcon" cx="12" cy="12" r="5" style="display:none"/>
+            <line id="sunLine1" x1="12" y1="1" x2="12" y2="3" style="display:none"/>
+            <line id="sunLine2" x1="12" y1="21" x2="12" y2="23" style="display:none"/>
+            <line id="sunLine3" x1="4.22" y1="4.22" x2="5.64" y2="5.64" style="display:none"/>
+            <line id="sunLine4" x1="18.36" y1="18.36" x2="19.78" y2="19.78" style="display:none"/>
+            <line id="sunLine5" x1="1" y1="12" x2="3" y2="12" style="display:none"/>
+            <line id="sunLine6" x1="21" y1="12" x2="23" y2="12" style="display:none"/>
+            <line id="sunLine7" x1="4.22" y1="19.78" x2="5.64" y2="18.36" style="display:none"/>
+            <line id="sunLine8" x1="18.36" y1="5.64" x2="19.78" y2="4.22" style="display:none"/>
+          </svg>
+        </button>
+        <div class="status-indicator {% if active_missions is defined and active_missions > 0 %}active{% else %}idle{% endif %}" id="missionStatusBadge">
+          <span class="status-dot" id="missionStatusDot"></span>
+          <span id="missionStatusText">{{ 'ACTIVE MISSION' if active_missions is defined and active_missions > 0 else 'STANDBY' }}</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="page-content">
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+{% else %}
+  {% block auth_content %}{% endblock %}
+{% endif %}
+
+<script src="{{ url_for('static', filename='js/main.js') }}"></script>
+<script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+<script>
+function toggleSidebar(){
+  const sidebar  = document.getElementById('sidebar');
+  const backdrop = document.getElementById('sidebarBackdrop');
+  if(sidebar.classList.contains('open')){
+    closeSidebar();
+  } else {
+    sidebar.classList.add('open');
+    backdrop.style.display = 'block';
+  }
+}
+function closeSidebar(){
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebarBackdrop').style.display = 'none';
+}
+(function(){
+  var globalSocket = io();
+  globalSocket.on('connect', function(){
+    globalSocket.emit('join_browser', {});
+  });
+  function setStatus(active){
+    var badge = document.getElementById('missionStatusBadge');
+    var text  = document.getElementById('missionStatusText');
+    if(!badge) return;
+    badge.className  = 'status-indicator ' + (active ? 'active' : 'idle');
+    text.textContent = active ? 'ACTIVE MISSION' : 'STANDBY';
+  }
+  globalSocket.on('rover_status',    function(d){ if(d.online) setStatus(true); });
+  globalSocket.on('mission_ended',   function(){ setStatus(false); });
+  globalSocket.on('mission_started', function(){ setStatus(true); });
+})();
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

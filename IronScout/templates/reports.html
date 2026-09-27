@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block page_title %}Mission Reports{% endblock %}
+
+{% block content %}
+<div class="reports-page">
+  <div class="section-card">
+    <div class="card-header">
+      <h3>All Mission Reports</h3>
+    </div>
+    {% if missions %}
+    <div class="report-cards">
+      {% for m in missions %}
+      <div class="report-card">
+        <div class="report-card-header">
+          <span class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</span>
+          <span class="badge badge-gray">{{ m.Status }}</span>
+        </div>
+        <div class="report-card-location">{{ m.Location }}</div>
+        <div class="report-card-meta">
+          <span class="mono">{{ m.StartTime[:16] }}</span>
+        </div>
+        <button class="btn-outline full-width" onclick="viewReport({{ m.Mission_ID }})">View Full Report</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state large">No completed missions to report.</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="modal-overlay" id="reportModal" style="display:none">
+  <div class="modal modal-large">
+    <div class="modal-header">
+      <h3>Mission Report</h3>
+      <button class="modal-close" onclick="document.getElementById('reportModal').style.display='none'">✕</button>
+    </div>
+    <div class="modal-body" id="reportContent">Loading…</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function escapeHtml(value){
+  return String(value ?? '')
+    .replace(/[&<>"']/g, function(ch){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
+    })
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuration(seconds){
+  if(seconds === null || seconds === undefined || Number.isNaN(Number(seconds))){
+    return '—';
+  }
+  const total = Math.max(0, Math.round(Number(seconds)));
+  const hours = String(Math.floor(total / 3600)).padStart(2, '0');
+  const minutes = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const secs = String(total % 60).padStart(2, '0');
+  return `${hours}:${minutes}:${secs}`;
+}
+
+function jumpReportVideo(report, offsetSeconds){
+  const video = document.getElementById('missionVideo');
+  if(!video || !Number.isFinite(Number(offsetSeconds))){
+    return;
+  }
+  const target = Number(offsetSeconds);
+  if(Number.isFinite(video.duration) && video.duration > 0){
+    video.currentTime = Math.min(Math.max(target, 0), video.duration);
+  } else {
+    video.currentTime = Math.max(target, 0);
+  }
+  video.play().catch(()=>{});
+}
+
+async function viewReport(id){
+  document.getElementById('reportModal').style.display='flex';
+  document.getElementById('reportContent').innerHTML = '<div style="text-align:center;padding:2rem">Loading report…</div>';
+  const res = await fetch(`/api/missions/${id}/report`);
+  const d   = await res.json();
+  if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${d.error}</p>`; return; }
+  const m = d.mission;
+  const detections = d.detections || [];
+  const videoUrl = d.mission_video_url;
+
+  document.getElementById('reportContent').innerHTML = `
+    ${videoUrl ? `
+    <div class="report-section">
+      <h4>Mission Recording</h4>
+      <div class="report-media-grid">
+        <div class="report-video-wrap">
+          <video id="missionVideo" class="report-video" controls preload="metadata" src="${videoUrl}"></video>
+          <div class="report-timeline" id="detectionTimeline">
+            <div class="report-timeline-track"></div>
+            ${detections.filter(p => p.offset_seconds !== null && p.offset_seconds !== undefined).map((p, index) => `
+              <button type="button"
+                      class="report-marker"
+                      data-offset="${p.offset_seconds}"
+                      aria-label="Jump to detection ${index + 1} at ${escapeHtml(p.offset_label)}"
+                      title="Detection at ${escapeHtml(p.offset_label)}"></button>
+            `).join('')}
+          </div>
+          <div class="report-timeline-note">Detection markers are positioned along the saved mission video timeline.</div>
+        </div>
+        <div class="report-video-summary">
+          <div class="report-summary-item">
+            <span class="report-summary-label">Recording</span>
+            <span class="report-summary-value">${escapeHtml(videoUrl.split('/').pop())}</span>
+          </div>
+          <div class="report-summary-item">
+            <span class="report-summary-label">Estimated duration</span>
+            <span class="report-summary-value mono" id="videoDurationLabel">${formatDuration(d.mission_duration_hint)}</span>
+          </div>
+          <div class="report-summary-item">
+            <span class="report-summary-label">Detection markers</span>
+            <span class="badge badge-green">${detections.length}</span>
+          </div>
+        </div>
+      </div>
+    </div>` : `
+    <div class="report-section">
+      <div class="empty-state">No saved mission video was found for this mission.</div>
+    </div>`}
+
+    <div class="report-section">
+      <h4>Mission Summary</h4>
+      <div class="report-grid">
+        <div><label>Mission ID</label><span class="mono">M-${String(m.Mission_ID).padStart(3,'0')}</span></div>
+        <div><label>Location</label><span>${m.Location}</span></div>
+        <div><label>Rover</label><span>${m.RoverName || '—'}</span></div>
+        <div><label>Start</label><span class="mono">${m.StartTime}</span></div>
+        <div><label>End</label><span class="mono">${m.EndTime || '—'}</span></div>
+        <div><label>Persons Detected</label><span class="badge badge-green">${d.total_detections}</span></div>
+        <div><label>Sensor Alerts</label><span class="badge badge-red">${d.total_alerts}</span></div>
+      </div>
+    </div>
+
+    ${d.detections.length ? `
+    <div class="report-section">
+      <h4>Detection Screenshots (${d.detections.length})</h4>
+      <div class="report-detection-gallery">
+        ${d.detections.map((p, index) => `
+          <button type="button" class="report-detection-card" data-seek="${p.offset_seconds ?? ''}">
+            ${p.image_url ? `<img src="${p.image_url}" alt="Detection screenshot ${index + 1}">` : `<div class="report-detection-thumb-empty">No screenshot</div>`}
+            <div class="report-detection-body">
+              <div class="report-detection-top">
+                <span class="mono">${escapeHtml(p.offset_label || '—')}</span>
+                <span class="badge badge-green">${(parseFloat(p.ConfidenceScore||0)*100).toFixed(1)}%</span>
+              </div>
+              <div class="report-detection-caption">${escapeHtml(p.DetectedObject || 'person')} detected at ${escapeHtml(p.Timestamp)}</div>
+            </div>
+          </button>`).join('')}
+      </div>
+    </div>` : `
+    <div class="report-section">
+      <div class="empty-state">No persons detected during this mission.</div>
+    </div>`}
+
+    ${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').length ? `
+    <div class="report-section">
+      <h4>Sensor Alerts</h4>
+      <table class="data-table">
+        <thead><tr><th>Timestamp</th><th>Sensor</th><th>Value</th></tr></thead>
+        <tbody>${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').map(s => `
+          <tr>
+            <td class="mono">${s.Timestamp}</td>
+            <td>${s.SensorType}</td>
+            <td>${s.Value}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : ''}
+  `;
+
+  if(videoUrl){
+    const video = document.getElementById('missionVideo');
+    const durationLabel = document.getElementById('videoDurationLabel');
+    const markers = Array.from(document.querySelectorAll('.report-marker'));
+    const placeMarkers = () => {
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number(d.mission_duration_hint || 0);
+      if(durationLabel){
+        durationLabel.textContent = formatDuration(duration);
+      }
+      if(!duration || !markers.length){
+        return;
+      }
+      markers.forEach(marker => {
+        const offset = Number(marker.dataset.offset);
+        if(Number.isNaN(offset)) return;
+        marker.style.left = `${Math.min(98.5, Math.max(1.5, (offset / duration) * 100))}%`;
+      });
+    };
+
+    if(video.readyState >= 1){
+      placeMarkers();
+    } else {
+      video.addEventListener('loadedmetadata', placeMarkers, { once: true });
+    }
+
+    markers.forEach(marker => {
+      marker.addEventListener('click', () => jumpReportVideo(d, marker.dataset.offset));
+    });
+
+    document.querySelectorAll('.report-detection-card').forEach(card => {
+      card.addEventListener('click', () => jumpReportVideo(d, card.dataset.seek));
+    });
+  }
+}
+</script>
+{% endblock %}

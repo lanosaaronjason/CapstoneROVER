@@ -1,0 +1,887 @@
+{% extends "base.html" %}
+{% block title %}Live Monitor – M-{{ '%03d'|format(mission.Mission_ID) }}{% endblock %}
+{% block page_title %}Live Monitor — {{ mission.Location }}{% endblock %}
+{% block body_class %}monitor-page-body{% endblock %}
+
+{% block head %}
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+{% endblock %}
+
+{% block content %}
+<!-- Portrait warning -->
+<div class="portrait-warning">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="5" y="2" width="14" height="20" rx="2"/>
+    <path d="M12 18h.01"/>
+  </svg>
+  <span>Please rotate your device to landscape</span>
+</div>
+
+<div class="monitor-layout">
+
+  <!-- ── Desktop Video Panel ── -->
+  <div class="video-panel">
+    <div class="video-header">
+      <span class="live-badge"><span class="live-dot"></span> LIVE</span>
+      <span class="mono">{{ mission.RoverName }} → {{ mission.Location }}</span>
+      <button class="btn-sm btn-danger" onclick="endMissionNow()">End Mission</button>
+    </div>
+
+    <div class="video-container">
+      <img id="liveStream" src="/annotated_feed"
+           style="width:100%;height:100%;object-fit:contain;display:block;"
+           onerror="this.style.display='none';document.getElementById('streamError').style.display='flex';"/>
+      <div id="streamError"
+           style="display:none;flex-direction:column;align-items:center;
+                  justify-content:center;gap:12px;color:#4a5568;
+                  width:100%;height:100%;position:absolute;top:0;left:0;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"
+             style="width:48px;height:48px;opacity:0.4">
+          <path d="M23 7l-7 5 7 5V7z"/>
+          <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+        </svg>
+        <p style="font-size:13px;">Stream offline</p>
+        <button onclick="document.getElementById('liveStream').src='/annotated_feed?t='+Date.now();this.parentElement.style.display='none';document.getElementById('liveStream').style.display='block';"
+                style="padding:6px 14px;background:#ff4500;color:#fff;border:none;border-radius:5px;cursor:pointer;font-size:12px;">
+          Retry Stream
+        </button>
+      </div>
+      <div id="detectionBanner"
+           style="position:absolute;top:10px;left:50%;transform:translateX(-50%);
+                  background:rgba(0,0,0,0.7);color:#fff;padding:8px 16px;
+                  border-radius:5px;font-size:14px;display:none;z-index:11;
+                  align-items:center;gap:8px;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;">
+          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span id="detectionText">Object detected</span>
+      </div>
+      <div id="networkBanner" class="network-banner" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M2 18a15 15 0 0 1 20 0"/>
+          <path d="M5 15a10 10 0 0 1 14 0"/>
+          <path d="M8 12a5 5 0 0 1 8 0"/>
+          <circle cx="12" cy="19" r="1.5" fill="currentColor" stroke="none"/>
+        </svg>
+        <span id="networkBannerText">Network weak</span>
+      </div>
+    </div>
+
+    <!-- Desktop Controls -->
+    <div class="controls-panel" style="display:flex;justify-content:center;align-items:center;gap:40px;padding:16px;">
+      <!-- Movement Joystick -->
+      <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;">Movement</div>
+        <div id="joystickBase"
+             style="width:140px;height:140px;border-radius:50%;
+                    background:var(--bg-secondary);border:2px solid var(--border);
+                    position:relative;cursor:pointer;touch-action:none;user-select:none;">
+          <svg viewBox="0 0 140 140" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.15;pointer-events:none;">
+            <polygon points="70,8 78,28 62,28" fill="currentColor"/>
+            <polygon points="70,132 78,112 62,112" fill="currentColor"/>
+            <polygon points="8,70 28,62 28,78" fill="currentColor"/>
+            <polygon points="132,70 112,62 112,78" fill="currentColor"/>
+          </svg>
+          <div id="joystickThumb"
+               style="width:48px;height:48px;border-radius:50%;background:#ff4500;
+                      position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+                      box-shadow:0 2px 8px rgba(255,69,0,0.5);
+                      transition:box-shadow 0.1s;pointer-events:none;"></div>
+        </div>
+        <div id="joystickLabel" style="font-size:11px;color:var(--text-muted);font-family:monospace;min-height:16px;">STOP</div>
+        <div style="font-size:10px;color:var(--text-muted);">Drag or use W A S D</div>
+      </div>
+
+      <div class="controls-divider" style="width:2px;height:140px;background:var(--border);"></div>
+
+      <!-- Camera Joystick -->
+      <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;">Camera</div>
+        <div id="camJoystickBase"
+             style="width:140px;height:140px;border-radius:50%;
+                    background:var(--bg-secondary);border:2px solid var(--border);
+                    position:relative;cursor:pointer;touch-action:none;user-select:none;">
+          <svg viewBox="0 0 140 140" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.15;pointer-events:none;">
+            <polygon points="70,8 78,28 62,28" fill="currentColor"/>
+            <polygon points="70,132 78,112 62,112" fill="currentColor"/>
+            <polygon points="8,70 28,62 28,78" fill="currentColor"/>
+            <polygon points="132,70 112,62 112,78" fill="currentColor"/>
+          </svg>
+          <div id="camJoystickThumb"
+               style="width:48px;height:48px;border-radius:50%;background:#3b82f6;
+                      position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+                      box-shadow:0 2px 8px rgba(59,130,246,0.5);
+                      transition:box-shadow 0.1s;pointer-events:none;"></div>
+        </div>
+        <div id="camJoystickLabel" style="font-size:11px;color:var(--text-muted);font-family:monospace;min-height:16px;">CENTER</div>
+        <div style="font-size:10px;color:var(--text-muted);">Drag or use ↑ ↓ ← →</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Desktop Telemetry Panel ── -->
+  <div class="telemetry-panel">
+    <div class="tele-card">
+      <div class="tele-card-title">Mission Info</div>
+      <div class="tele-row"><span>ID</span><span class="mono">M-{{ '%03d'|format(mission.Mission_ID) }}</span></div>
+      <div class="tele-row"><span>Location</span><span>{{ mission.Location }}</span></div>
+      <div class="tele-row"><span>Started</span><span class="mono">{{ mission.StartTime[:16] }}</span></div>
+      <div class="tele-row"><span>Elapsed</span><span class="mono" id="elapsedTime">00:00:00</span></div>
+    </div>
+    <div class="tele-card">
+      <div class="tele-card-title">Sensor Telemetry</div>
+      <div class="sensor-row">
+        <div class="sensor-label">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          Ultrasonic
+        </div>
+        <div class="sensor-value" id="ultrasonicVal">— cm</div>
+        <div class="sensor-bar"><div class="sensor-bar-fill green" id="ultrasonicBar" style="width:100%"></div></div>
+      </div>
+      <div class="sensor-row">
+        <div class="sensor-label">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg>
+          Roll
+        </div>
+        <div class="sensor-value" id="rollVal">— °</div>
+        <div class="sensor-bar"><div class="sensor-bar-fill blue" id="rollBar" style="width:0%"></div></div>
+      </div>
+      <div class="sensor-row">
+        <div class="sensor-label">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg>
+          Pitch
+        </div>
+        <div class="sensor-value" id="pitchVal">— °</div>
+        <div class="sensor-bar"><div class="sensor-bar-fill blue" id="pitchBar" style="width:0%"></div></div>
+      </div>
+      <div class="sensor-row">
+        <div class="sensor-label">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="18" height="11" rx="1"/><path d="M22 11v3"/></svg>
+          Battery
+        </div>
+        <div class="sensor-value" id="batteryVal">—%</div>
+        <div class="sensor-bar"><div class="sensor-bar-fill orange" id="batteryBar" style="width:0%"></div></div>
+      </div>
+    </div>
+    <div class="tele-card network-card" id="networkCard">
+      <div class="tele-card-title">Network Signal</div>
+      <div class="network-signal" id="networkBars">
+        <span class="signal-bar"></span>
+        <span class="signal-bar"></span>
+        <span class="signal-bar"></span>
+        <span class="signal-bar"></span>
+        <span class="signal-bar"></span>
+      </div>
+      <div class="network-meta">
+        <span id="networkStatusText">Waiting for signal…</span>
+        <span class="mono" id="networkBarsText">—</span>
+      </div>
+      <div class="network-hint">2 bars = blink warning. 1 bar = sound alarm.</div>
+    </div>
+    <div class="tele-card">
+      <div class="tele-card-title">Detection Log (YOLO)</div>
+      <div class="detection-log" id="detectionLog">
+        <div class="log-entry muted">Waiting for detection events…</div>
+      </div>
+    </div>
+    <div class="tele-card">
+      <div class="tele-card-title">Alert Feed</div>
+      <div class="alert-feed" id="alertFeed">
+        <div class="log-entry muted">No alerts yet.</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- ── Mobile Fullscreen Overlay (landscape only) ── -->
+<div class="mobile-monitor" id="mobileMonitor">
+
+  <!-- Fullscreen video -->
+  <img id="mobileStream" src="/annotated_feed"
+       style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;"/>
+
+  <!-- Top left: Mission + Sensors -->
+  <div class="mobile-overlay mobile-top-left">
+    <div class="mob-stat">
+      <span class="mob-label">M-{{ '%03d'|format(mission.Mission_ID) }}</span>
+      <span class="mob-value mono" id="mobElapsed">00:00:00</span>
+    </div>
+    <div class="mob-stat">
+      <span class="mob-label">📡 Dist</span>
+      <span class="mob-value" id="mobUltrasonic">— cm</span>
+    </div>
+    <div class="mob-stat">
+      <span class="mob-label">📐 Roll</span>
+      <span class="mob-value" id="mobRoll">— °</span>
+    </div>
+    <div class="mob-stat">
+      <span class="mob-label">📐 Pitch</span>
+      <span class="mob-value" id="mobPitch">— °</span>
+    </div>
+    <div class="mob-stat">
+      <span class="mob-label">🔋 Bat</span>
+      <span class="mob-value" id="mobBattery">—%</span>
+    </div>
+    <div class="mob-stat">
+      <span class="mob-label">📶 Net</span>
+      <span class="mob-value" id="mobNetwork">—</span>
+    </div>
+  </div>
+
+  <!-- Top right: Detection + Alerts -->
+  <div class="mobile-overlay mobile-top-right">
+    <div class="mob-label" style="margin-bottom:4px;">Detections</div>
+    <div id="mobDetectionLog" style="font-size:10px;color:#22c55e;max-height:60px;overflow:hidden;">—</div>
+    <div class="mob-label" style="margin-top:6px;margin-bottom:4px;">Alerts</div>
+    <div id="mobAlertFeed" style="font-size:10px;color:#ef4444;max-height:40px;overflow:hidden;">—</div>
+  </div>
+
+  <!-- Top center: End mission button -->
+  <div style="position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:10;">
+    <button class="btn-sm btn-danger" onclick="endMissionNow()" style="font-size:11px;padding:4px 10px;">End Mission</button>
+  </div>
+
+  <!-- Detection banner -->
+  <div id="mobDetectionBanner"
+       style="position:absolute;top:40px;left:50%;transform:translateX(-50%);
+              background:rgba(0,0,0,0.75);color:#fff;padding:6px 14px;
+              border-radius:5px;font-size:13px;display:none;z-index:11;
+              align-items:center;gap:8px;">
+    <span id="mobDetectionText">Object detected</span>
+  </div>
+
+  <!-- Bottom left: Movement joystick -->
+  <div class="mobile-overlay mobile-bottom-left">
+    <div style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Move</div>
+    <div id="mobJoystickBase"
+         style="width:110px;height:110px;border-radius:50%;
+                background:rgba(0,0,0,0.35);border:2px solid rgba(255,69,0,0.6);
+                position:relative;touch-action:none;user-select:none;">
+      <svg viewBox="0 0 110 110" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.2;pointer-events:none;">
+        <polygon points="55,6 62,22 48,22" fill="white"/>
+        <polygon points="55,104 62,88 48,88" fill="white"/>
+        <polygon points="6,55 22,48 22,62" fill="white"/>
+        <polygon points="104,55 88,48 88,62" fill="white"/>
+      </svg>
+      <div id="mobJoystickThumb"
+           style="width:38px;height:38px;border-radius:50%;background:#ff4500;
+                  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+                  box-shadow:0 2px 12px rgba(255,69,0,0.7);pointer-events:none;"></div>
+    </div>
+    <div id="mobJoyLabel" style="font-size:9px;color:rgba(255,255,255,0.5);font-family:monospace;text-align:center;margin-top:4px;">STOP</div>
+  </div>
+
+  <!-- Bottom right: Camera joystick -->
+  <div class="mobile-overlay mobile-bottom-right">
+    <div style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Camera</div>
+    <div id="mobCamJoystickBase"
+         style="width:110px;height:110px;border-radius:50%;
+                background:rgba(0,0,0,0.35);border:2px solid rgba(59,130,246,0.6);
+                position:relative;touch-action:none;user-select:none;">
+      <svg viewBox="0 0 110 110" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.2;pointer-events:none;">
+        <polygon points="55,6 62,22 48,22" fill="white"/>
+        <polygon points="55,104 62,88 48,88" fill="white"/>
+        <polygon points="6,55 22,48 22,62" fill="white"/>
+        <polygon points="104,55 88,48 88,62" fill="white"/>
+      </svg>
+      <div id="mobCamJoystickThumb"
+           style="width:38px;height:38px;border-radius:50%;background:#3b82f6;
+                  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+                  box-shadow:0 2px 12px rgba(59,130,246,0.7);pointer-events:none;"></div>
+    </div>
+    <div id="mobCamLabel" style="font-size:9px;color:rgba(255,255,255,0.5);font-family:monospace;text-align:center;margin-top:4px;">CENTER</div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Same implementation as missions.html's escapeHtml() — kept identical
+// for consistency. Applied to detection/alert fields rendered via
+// innerHTML below; SensorType/DetectedObject are currently hardcoded on
+// the rover/YOLO side (not free text), but escaping defensively costs
+// nothing and matches the standard already set in missions.html.
+function escapeHtml(value){
+  return String(value ?? '')
+    .replace(/[&<>"']/g, function(ch){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
+    })
+    .replace(/'/g, '&#39;');
+}
+
+const MISSION_ID = {{ mission.Mission_ID }};
+const startTs    = new Date("{{ mission.StartTime }}");
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const RADIUS = 46;
+const DEAD   = 0.15;
+// Motion commands are re-sent at this rate while a control is held.
+// The rover's deadman stops the motors if they stop arriving
+// (rover_config.COMMAND_TIMEOUT, default 0.5 s).
+const CMD_HEARTBEAT_MS = 80;
+const NETWORK_WARNING_BARS  = 2;
+const NETWORK_CRITICAL_BARS = 1;
+
+let lastNetworkSeverity = 'good';
+let lastNetworkAlarmAt  = 0;
+
+// ── Socket ────────────────────────────────────────────────────────────────────
+const socket = io();
+socket.on('connect', () => { socket.emit('join_browser', {}); });
+
+socket.on('rover_status', (d) => {
+  const dot  = document.querySelector('.status-dot');
+  const text = document.querySelector('.status-indicator span:last-child');
+  if(dot && text){
+    dot.style.background = d.online ? 'var(--green)' : 'var(--red)';
+    dot.style.boxShadow  = d.online ? '0 0 8px var(--green)' : 'none';
+    text.textContent     = d.online ? 'ROVER ONLINE' : 'ROVER OFFLINE';
+  }
+});
+
+function updateNetworkUi(bars, label, severity, qualityPct, signalDbm){
+  const barEls = document.querySelectorAll('#networkBars .signal-bar');
+  barEls.forEach((bar, index) => {
+    bar.classList.toggle('active', index < bars);
+  });
+
+  const card = document.getElementById('networkCard');
+  if(card){
+    card.classList.toggle('network-warning', severity === 'warning');
+    card.classList.toggle('network-critical', severity === 'critical');
+  }
+
+  const statusText = document.getElementById('networkStatusText');
+  if(statusText) statusText.textContent = label;
+
+  const barsText = document.getElementById('networkBarsText');
+  if(barsText){
+    barsText.textContent = `${bars} / 5 bars`;
+  }
+
+  const mobileNetwork = document.getElementById('mobNetwork');
+  if(mobileNetwork){
+    mobileNetwork.textContent = `${bars} bar${bars === 1 ? '' : 's'}`;
+  }
+
+  const banner = document.getElementById('networkBanner');
+  const bannerText = document.getElementById('networkBannerText');
+  if(banner && bannerText){
+    if(severity === 'good'){
+      banner.style.display = 'none';
+    } else {
+      banner.style.display = 'flex';
+      banner.classList.toggle('critical', severity === 'critical');
+      bannerText.textContent = severity === 'critical'
+        ? `Network critical — ${bars} bar${bars === 1 ? '' : 's'}`
+        : `Network weak — ${bars} bars`;
+    }
+  }
+
+  if(severity === 'critical'){
+    const now = Date.now();
+    if(lastNetworkSeverity !== 'critical' || now - lastNetworkAlarmAt > 15000){
+      playNetworkAlarm();
+      lastNetworkAlarmAt = now;
+      addAlert(`⚠ Network critical — ${bars} bar${bars === 1 ? '' : 's'}`);
+    }
+  }
+
+  lastNetworkSeverity = severity;
+}
+
+socket.on('network_status', (d) => {
+  if(d.mission_id != MISSION_ID) return;
+  const bars      = Math.max(0, Math.min(5, parseInt(d.bars, 10) || 0));
+  const mode      = d.mode || 'connected';
+  const latencyMs = d.latency_ms != null ? Number(d.latency_ms) : null;
+  const qualityPct = d.quality_pct != null ? Number(d.quality_pct) : null;
+  const signalDbm  = d.signal_dbm  != null ? Number(d.signal_dbm)  : null;
+
+  const severity = d.critical
+    ? 'critical'
+    : d.warning
+      ? 'warning'
+      : 'good';
+
+  // Primary label: latency to laptop.
+  // Secondary context: WiFi quality/dBm appended when available.
+  let label;
+  if(mode === 'offline' || mode === 'missing'){
+    label = 'No network interface';
+  } else if(latencyMs === null){
+    label = 'Server unreachable';
+  } else {
+    const latStr  = `${latencyMs.toFixed(0)} ms`;
+    const wifiStr = qualityPct != null && signalDbm != null
+      ? `  ·  ${qualityPct.toFixed(0)}% / ${signalDbm.toFixed(0)} dBm`
+      : '';
+    label = severity === 'critical'
+      ? `Critical link — ${latStr}${wifiStr}`
+      : severity === 'warning'
+        ? `Weak link — ${latStr}${wifiStr}`
+        : `Link OK — ${latStr}${wifiStr}`;
+  }
+
+  updateNetworkUi(bars, label, severity, qualityPct, signalDbm);
+});
+
+socket.on('sensor_update', (d) => {
+  if(d.mission_id != MISSION_ID) return;
+  const val = parseFloat(d.value) || 0;
+  if(d.sensor_type === 'Ultrasonic'){
+    document.getElementById('ultrasonicVal').textContent = val.toFixed(1) + ' cm';
+    document.getElementById('ultrasonicBar').style.width = Math.min(100,(val/300)*100)+'%';
+    document.getElementById('mobUltrasonic').textContent = val.toFixed(1) + ' cm';
+    if(d.alert === 'Yes') addAlert('⚠ Obstacle! ' + val.toFixed(1) + 'cm');
+  }
+  if(d.sensor_type === 'Roll'){
+    document.getElementById('rollVal').textContent = val.toFixed(1) + '°';
+    document.getElementById('rollBar').style.width = Math.min(100,Math.abs(val)/45*100)+'%';
+    document.getElementById('mobRoll').textContent = val.toFixed(1) + '°';
+    if(d.alert === 'Yes') addAlert('⚠ ROLL TILT: ' + val.toFixed(1) + '°');
+  }
+  if(d.sensor_type === 'Pitch'){
+    document.getElementById('pitchVal').textContent = val.toFixed(1) + '°';
+    document.getElementById('pitchBar').style.width = Math.min(100,Math.abs(val)/45*100)+'%';
+    document.getElementById('mobPitch').textContent = val.toFixed(1) + '°';
+    if(d.alert === 'Yes') addAlert('⚠ PITCH TILT: ' + val.toFixed(1) + '°');
+  }
+  if(d.sensor_type === 'Battery'){
+    document.getElementById('batteryVal').textContent = val.toFixed(1) + '%';
+    document.getElementById('batteryBar').style.width = val + '%';
+    document.getElementById('mobBattery').textContent = val.toFixed(1) + '%';
+  }
+});
+
+socket.on('detection_update', (d) => {
+  if(d.mission_id != MISSION_ID) return;
+  // Person is the only detection category this system currently
+  // produces (YOLO is filtered to a single class in yolo.py) — the
+  // 'crack'-branching that used to be here for a structural-hazard
+  // category was dead code with nothing ever producing it. If hazard
+  // detection is added later with a real model, reintroduce a category
+  // switch here informed by whatever categories that model actually emits.
+  const color = '#22c55e';
+
+  const log   = document.getElementById('detectionLog');
+  const muted = log.querySelector('.muted');
+  if(muted) muted.remove();
+  const entry = document.createElement('div');
+  entry.className = 'log-entry detection';
+  entry.innerHTML =
+    `<span class="mono">${escapeHtml(d.timestamp.slice(11,19))}</span> ` +
+    `<span class="badge" style="background:${color}22;color:${color};border:1px solid ${color};">${escapeHtml(d.detected_object)}</span> ` +
+    `<span class="conf">${(d.confidence*100).toFixed(1)}%</span>`;
+  log.prepend(entry);
+
+  document.getElementById('mobDetectionLog').textContent =
+    `${d.timestamp.slice(11,19)} ${d.detected_object} ${(d.confidence*100).toFixed(1)}%`;
+
+  [document.getElementById('detectionBanner'), document.getElementById('mobDetectionBanner')].forEach(b => {
+    if(!b) return;
+    b.style.borderLeft = `3px solid ${color}`;
+    b.style.display = 'flex';
+    setTimeout(() => { b.style.display = 'none'; }, 3000);
+  });
+  document.getElementById('detectionText').textContent =
+    `Person detected — ${(d.confidence*100).toFixed(1)}%`;
+  document.getElementById('mobDetectionText').textContent =
+    `Person ${(d.confidence*100).toFixed(1)}%`;
+
+  playBeep();
+});
+
+function addAlert(msg){
+  const feed  = document.getElementById('alertFeed');
+  const muted = feed.querySelector('.muted');
+  if(muted) muted.remove();
+  const t  = new Date().toTimeString().slice(0,8);
+  const el = document.createElement('div');
+  el.className = 'log-entry alert-entry';
+  el.innerHTML = `<span class="mono">${t}</span> ${msg}`;
+  feed.prepend(el);
+  document.getElementById('mobAlertFeed').textContent = `${t} ${msg}`;
+}
+
+// ── Joystick factory ──────────────────────────────────────────────────────────
+function makeJoystick(baseEl, thumbEl, labelEl, onCmd, type){
+  let active = false;
+  let lastCmd = '';
+  let interval = null;
+  const R = baseEl.offsetWidth / 2 * 0.65;
+
+  function getCenter(){
+    const r = baseEl.getBoundingClientRect();
+    return { x: r.left + r.width/2, y: r.top + r.height/2, w: r.width };
+  }
+
+  function process(cx, cy, dirFn){
+    const c = getCenter();
+    const dx = cx - c.x, dy = cy - c.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    const norm = Math.min(dist / (c.w/2), 1.0);
+    const angle = Math.atan2(dy, dx);
+    const clamp = Math.min(dist, c.w/2 * 0.65);
+
+    thumbEl.style.left      = `calc(50% + ${Math.cos(angle)*clamp}px)`;
+    thumbEl.style.top       = `calc(50% + ${Math.sin(angle)*clamp}px)`;
+    thumbEl.style.transform = 'translate(-50%,-50%)';
+
+    if(norm < DEAD){ send('STOP_CMD'); return; }
+    const deg = ((angle*180/Math.PI)+360)%360;
+    send(dirFn(deg));
+  }
+
+  function send(cmd){
+    if(cmd === lastCmd) return;
+    lastCmd = cmd;
+    const isStop = cmd === 'STOP_CMD';
+    labelEl.textContent = isStop ? (type==='move'?'STOP':'CENTER') : cmd.replace('CAM_','');
+    clearInterval(interval);
+    onCmd(cmd);
+    if(!isStop) interval = setInterval(() => onCmd(cmd), CMD_HEARTBEAT_MS);
+  }
+
+  function reset(){
+    active = false;
+    clearInterval(interval);
+    thumbEl.style.left      = '50%';
+    thumbEl.style.top       = '50%';
+    thumbEl.style.transform = 'translate(-50%,-50%)';
+    labelEl.textContent = type === 'move' ? 'STOP' : 'CENTER';
+    lastCmd = '';
+    onCmd('STOP_CMD');
+  }
+
+  return {
+    process,
+    reset,
+    isActive: () => active,
+    setActive: (v) => { active = v; }
+  };
+}
+
+// ── Direction functions ───────────────────────────────────────────────────────
+function moveDir(deg){
+  if(deg >= 337.5 || deg <  22.5) return 'RIGHT';
+  if(deg >=  22.5 && deg <  67.5) return 'BACKWARD_RIGHT';
+  if(deg >=  67.5 && deg < 112.5) return 'BACKWARD';
+  if(deg >= 112.5 && deg < 157.5) return 'BACKWARD_LEFT';
+  if(deg >= 157.5 && deg < 202.5) return 'LEFT';
+  if(deg >= 202.5 && deg < 247.5) return 'FORWARD_LEFT';
+  if(deg >= 247.5 && deg < 292.5) return 'FORWARD';
+  if(deg >= 292.5 && deg < 337.5) return 'FORWARD_RIGHT';
+  return 'STOP_CMD';
+}
+
+function camDir(deg){
+  if(deg >= 247.5 && deg < 292.5) return 'CAM_UP';
+  if(deg >=  67.5 && deg < 112.5) return 'CAM_DOWN';
+  if(deg >= 157.5 && deg < 202.5) return 'CAM_LEFT';
+  if(deg >= 337.5 || deg  <  22.5) return 'CAM_RIGHT';
+  if(deg >= 202.5 && deg < 247.5) return 'CAM_UP';
+  if(deg >= 292.5 && deg < 337.5) return 'CAM_UP';
+  if(deg >=  22.5 && deg <  67.5) return 'CAM_DOWN';
+  if(deg >= 112.5 && deg < 157.5) return 'CAM_DOWN';
+  return 'STOP_CMD';
+}
+
+// ── Send helpers ──────────────────────────────────────────────────────────────
+function sendMove(cmd){
+  const CURVE = 0.4;
+  const curved = ['FORWARD_LEFT','FORWARD_RIGHT','BACKWARD_LEFT','BACKWARD_RIGHT'];
+  if(cmd === 'STOP_CMD'){
+    // Reliable emit: if offline, Socket.IO buffers it and a late STOP is harmless.
+    socket.emit('control_command', { command:'STOP', speed:0 });
+  } else {
+    // Volatile emit: dropped instead of buffered while disconnected, so stale
+    // motion commands are never replayed in a burst when the link recovers.
+    socket.volatile.emit('control_command', {
+      command: cmd, speed: 100,
+      curve: curved.includes(cmd) ? CURVE : 1.0
+    });
+  }
+}
+
+function sendCam(cmd){
+  socket.emit('camera_command', { command: cmd === 'STOP_CMD' ? 'CAM_STOP' : cmd });
+}
+
+// ── Desktop joysticks ─────────────────────────────────────────────────────────
+const deskMoveJoy = makeJoystick(
+  document.getElementById('joystickBase'),
+  document.getElementById('joystickThumb'),
+  document.getElementById('joystickLabel'),
+  sendMove, 'move'
+);
+const deskCamJoy = makeJoystick(
+  document.getElementById('camJoystickBase'),
+  document.getElementById('camJoystickThumb'),
+  document.getElementById('camJoystickLabel'),
+  sendCam, 'cam'
+);
+
+document.getElementById('joystickBase').addEventListener('mousedown', e => {
+  deskMoveJoy.setActive(true);
+  document.getElementById('joystickThumb').style.boxShadow = '0 0 16px rgba(255,69,0,0.8)';
+  deskMoveJoy.process(e.clientX, e.clientY, moveDir);
+});
+document.getElementById('camJoystickBase').addEventListener('mousedown', e => {
+  deskCamJoy.setActive(true);
+  document.getElementById('camJoystickThumb').style.boxShadow = '0 0 16px rgba(59,130,246,0.8)';
+  deskCamJoy.process(e.clientX, e.clientY, camDir);
+});
+document.addEventListener('mousemove', e => {
+  if(deskMoveJoy.isActive()) deskMoveJoy.process(e.clientX, e.clientY, moveDir);
+  if(deskCamJoy.isActive())  deskCamJoy.process(e.clientX, e.clientY, camDir);
+});
+document.addEventListener('mouseup', () => {
+  if(deskMoveJoy.isActive()) deskMoveJoy.reset();
+  if(deskCamJoy.isActive())  deskCamJoy.reset();
+});
+
+// ── Mobile joysticks ──────────────────────────────────────────────────────────
+const mobMoveJoy = makeJoystick(
+  document.getElementById('mobJoystickBase'),
+  document.getElementById('mobJoystickThumb'),
+  document.getElementById('mobJoyLabel'),
+  sendMove, 'move'
+);
+const mobCamJoy = makeJoystick(
+  document.getElementById('mobCamJoystickBase'),
+  document.getElementById('mobCamJoystickThumb'),
+  document.getElementById('mobCamLabel'),
+  sendCam, 'cam'
+);
+
+let moveTouchId = null;
+let camTouchId  = null;
+
+document.getElementById('mobJoystickBase').addEventListener('touchstart', e => {
+  e.preventDefault();
+  if(moveTouchId !== null) return;
+  const t = e.changedTouches[0];
+  moveTouchId = t.identifier;
+  mobMoveJoy.setActive(true);
+  document.getElementById('mobJoystickThumb').style.boxShadow = '0 0 16px rgba(255,69,0,0.9)';
+  mobMoveJoy.process(t.clientX, t.clientY, moveDir);
+}, { passive: false });
+
+document.getElementById('mobCamJoystickBase').addEventListener('touchstart', e => {
+  e.preventDefault();
+  if(camTouchId !== null) return;
+  const t = e.changedTouches[0];
+  camTouchId = t.identifier;
+  mobCamJoy.setActive(true);
+  document.getElementById('mobCamJoystickThumb').style.boxShadow = '0 0 16px rgba(59,130,246,0.9)';
+  mobCamJoy.process(t.clientX, t.clientY, camDir);
+}, { passive: false });
+
+document.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for(let t of e.changedTouches){
+    if(t.identifier === moveTouchId) mobMoveJoy.process(t.clientX, t.clientY, moveDir);
+    if(t.identifier === camTouchId)  mobCamJoy.process(t.clientX, t.clientY, camDir);
+  }
+}, { passive: false });
+
+// touchcancel fires instead of touchend when the OS interrupts a touch
+// (incoming call, notification shade, system gesture). Without it the
+// joystick would keep repeating its last command indefinitely.
+function endTouches(e){
+  for(let t of e.changedTouches){
+    if(t.identifier === moveTouchId){ mobMoveJoy.reset(); moveTouchId = null; }
+    if(t.identifier === camTouchId){  mobCamJoy.reset();  camTouchId  = null; }
+  }
+}
+document.addEventListener('touchend',    endTouches);
+document.addEventListener('touchcancel', endTouches);
+
+// ── Keyboard ──────────────────────────────────────────────────────────────────
+const heldKeys = { KeyW:false, KeyS:false, KeyA:false, KeyD:false };
+const camKeyMap = { ArrowUp:'CAM_UP', ArrowDown:'CAM_DOWN', ArrowLeft:'CAM_LEFT', ArrowRight:'CAM_RIGHT' };
+
+let keyMoveInterval = null;
+
+function sendKeyMove(){
+  const w=heldKeys.KeyW, s=heldKeys.KeyS, a=heldKeys.KeyA, d=heldKeys.KeyD;
+  let cmd = 'STOP_CMD';
+  if(w&&!s){ cmd = a&&!d?'FORWARD_LEFT':d&&!a?'FORWARD_RIGHT':'FORWARD'; }
+  else if(s&&!w){ cmd = a&&!d?'BACKWARD_LEFT':d&&!a?'BACKWARD_RIGHT':'BACKWARD'; }
+  else if(a&&!d) cmd = 'LEFT';
+  else if(d&&!a) cmd = 'RIGHT';
+  // Keyboard sends one keydown per press, so re-send while held to keep
+  // the rover's deadman fed (same heartbeat as the joysticks).
+  clearInterval(keyMoveInterval);
+  keyMoveInterval = null;
+  sendMove(cmd);
+  if(cmd !== 'STOP_CMD'){
+    keyMoveInterval = setInterval(() => sendMove(cmd), CMD_HEARTBEAT_MS);
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if(heldKeys.hasOwnProperty(e.code) && !e.repeat){ heldKeys[e.code]=true; sendKeyMove(); }
+  if(camKeyMap[e.code] && !e.repeat) sendCam(camKeyMap[e.code]);
+});
+document.addEventListener('keyup', e => {
+  if(heldKeys.hasOwnProperty(e.code)){ heldKeys[e.code]=false; sendKeyMove(); }
+  if(camKeyMap[e.code]) sendCam('STOP_CMD');
+});
+
+// ── Fail-safe release ─────────────────────────────────────────────────────────
+// Stop driving whenever this operator can no longer be holding a control:
+// window lost focus (keyup/mouseup will never arrive), page hidden or closed,
+// or the socket dropped. Sends STOP only if THIS page was driving, so a
+// second viewer (e.g. laptop while mobile drives) never halts the rover.
+// Complements the rover-side deadman in rover_hardware.motor_watchdog_thread.
+function releaseAllControls(){
+  const keysHeld = Object.values(heldKeys).some(Boolean);
+  Object.keys(heldKeys).forEach(k => { heldKeys[k] = false; });
+  clearInterval(keyMoveInterval);
+  keyMoveInterval = null;
+
+  // reset() clears the repeat timer and sends STOP / CAM_STOP.
+  [deskMoveJoy, deskCamJoy, mobMoveJoy, mobCamJoy].forEach(j => {
+    if(j.isActive()) j.reset();
+  });
+  moveTouchId = null;
+  camTouchId  = null;
+
+  if(keysHeld) sendMove('STOP_CMD');
+}
+
+window.addEventListener('blur',     releaseAllControls);
+window.addEventListener('pagehide', releaseAllControls);
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState === 'hidden') releaseAllControls();
+});
+socket.on('disconnect', releaseAllControls);
+
+async function endMissionNow(){
+  if(!confirm('End this mission?')) return;
+  const res = await fetch(`/api/missions/${MISSION_ID}/end`, {method:'POST'});
+  const d   = await res.json();
+  if(d.success) window.location.href = '/missions';
+  else alert(d.error);
+}
+
+// ── Beep ──────────────────────────────────────────────────────────────────────
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+document.addEventListener('click', () => { if(audioCtx.state==='suspended') audioCtx.resume(); }, {once:true});
+
+function playBeep(){
+  [0,220,440].forEach(delay => {
+    setTimeout(() => {
+      const osc=audioCtx.createOscillator(), gain=audioCtx.createGain();
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.frequency.value=880;
+      gain.gain.setValueAtTime(0.65, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime+0.12);
+      osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime+0.12);
+    }, delay);
+  });
+}
+
+function playNetworkAlarm(){
+  [0,180,360,560].forEach((delay, index) => {
+    setTimeout(() => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.frequency.value = index % 2 === 0 ? 920 : 660;
+      gain.gain.setValueAtTime(0.7, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + 0.14);
+    }, delay);
+  });
+}
+
+// ── Log persistence ───────────────────────────────────────────────────────────
+(async function loadPersistedLogs(){
+  try {
+    const res  = await fetch('/api/mission_logs/' + MISSION_ID);
+    const data = await res.json();
+    const detLog  = document.getElementById('detectionLog');
+    const altFeed = document.getElementById('alertFeed');
+    detLog.innerHTML  = '';
+    altFeed.innerHTML = '';
+    if(data.detections.length === 0){
+      detLog.innerHTML = '<div class="log-entry muted">Waiting for detection events…</div>';
+    } else {
+      data.detections.forEach(d => {
+        const color = '#22c55e';  // person is the only category currently produced
+        const e = document.createElement('div');
+        e.className = 'log-entry detection';
+        e.innerHTML = `<span class="mono">${escapeHtml(d.Timestamp.slice(11,19))}</span> `+
+          `<span class="badge" style="background:${color}22;color:${color};border:1px solid ${color};">${escapeHtml(d.DetectedObject)}</span> `+
+          (d.ConfidenceScore?`<span class="conf">${(d.ConfidenceScore*100).toFixed(1)}%</span>`:'');
+        detLog.appendChild(e);
+      });
+    }
+    if(data.alerts.length === 0){
+      altFeed.innerHTML = '<div class="log-entry muted">No alerts yet.</div>';
+    } else {
+      data.alerts.forEach(a => {
+        const e = document.createElement('div');
+        e.className = 'log-entry alert-entry';
+        e.innerHTML = `<span class="mono">${escapeHtml(a.Timestamp.slice(11,19))}</span> ⚠ ${escapeHtml(a.SensorType)}: ${escapeHtml(a.Value)}`;
+        altFeed.appendChild(e);
+      });
+    }
+  } catch(e){ console.log('Could not load logs:', e); }
+})();
+
+// ── Stream watchdog ───────────────────────────────────────────────────────────
+// MJPEG src never changes, so comparing img.src to detect freezes does not
+// work. Instead, listen for the 'load' event which fires each time a new
+// MJPEG frame boundary is decoded by the browser. If no frame arrives within
+// FREEZE_MS the stream is considered frozen and the src is refreshed.
+(function(){
+  const feedUrl  = '/annotated_feed';
+  const FREEZE_MS = 5000;   // declare frozen after 5s with no new frame
+
+  ['liveStream', 'mobileStream'].forEach(id => {
+    const img = document.getElementById(id);
+    if(!img) return;
+
+    let lastFrameAt = Date.now();
+
+    img.addEventListener('load', () => {
+      lastFrameAt = Date.now();
+      // Hide error panel as soon as a real frame arrives
+      const err = document.getElementById('streamError');
+      if(err && err.style.display !== 'none'){
+        err.style.display = 'none';
+        img.style.display = 'block';
+      }
+    });
+
+    setInterval(() => {
+      if(Date.now() - lastFrameAt > FREEZE_MS){
+        // Force reconnect by appending a cache-buster
+        img.src = feedUrl + '?t=' + Date.now();
+        lastFrameAt = Date.now(); // reset so we don't spam reconnects
+      }
+    }, 1000);
+  });
+})();
+
+// ── Elapsed timer ─────────────────────────────────────────────────────────────
+setInterval(() => {
+  const diff = Math.floor((Date.now()-startTs)/1000);
+  const h=String(Math.floor(diff/3600)).padStart(2,'0');
+  const m=String(Math.floor((diff%3600)/60)).padStart(2,'0');
+  const s=String(diff%60).padStart(2,'0');
+  const t = `${h}:${m}:${s}`;
+  document.getElementById('elapsedTime').textContent = t;
+  document.getElementById('mobElapsed').textContent  = t;
+}, 1000);
+</script>
+{% endblock %}

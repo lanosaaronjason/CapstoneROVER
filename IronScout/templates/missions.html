@@ -1,0 +1,238 @@
+{% extends "base.html" %}
+{% block title %}Missions{% endblock %}
+{% block page_title %}Mission Control{% endblock %}
+
+{% block content %}
+<div class="missions-page">
+
+  <div class="missions-toolbar">
+    <div class="toolbar-left">
+      <h2>All Missions</h2>
+      <span class="badge badge-gray">{{ missions|length }} total</span>
+    </div>
+    <button class="btn-primary" onclick="openNewMission()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      New Mission
+    </button>
+  </div>
+
+  <div class="section-card">
+    {% if missions %}
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Mission ID</th>
+          <th>Location</th>
+          <th>Rover</th>
+          <th>Start Time</th>
+          <th>End Time</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in missions %}
+        <tr>
+          <td class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</td>
+          <td>{{ m.Location }}</td>
+          <td>{{ m.RoverName }}</td>
+          <td class="mono">{{ m.StartTime[:16] }}</td>
+          <td class="mono">{{ m.EndTime[:16] if m.EndTime else '—' }}</td>
+          <td><span class="badge {% if m.Status=='Active' %}badge-green{% elif m.Status=='Completed' %}badge-gray{% else %}badge-red{% endif %}">{{ m.Status }}</span></td>
+          <td class="action-cell">
+            {% if m.Status == 'Active' %}
+            <a href="{{ url_for('monitor', mission_id=m.Mission_ID) }}" class="btn-sm btn-primary">Monitor</a>
+            <button class="btn-sm btn-danger" onclick="endMission({{ m.Mission_ID }})">End</button>
+            {% else %}
+            <button class="btn-sm btn-outline" onclick="viewReport({{ m.Mission_ID }})">Report</button>
+            {% endif %}
+            {% if session.role == 'Admin' %}
+            <button class="btn-sm btn-danger" onclick="deleteMission({{ m.Mission_ID }})">Delete</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty-state large">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      <p>No missions yet.</p>
+      <button class="btn-primary" onclick="openNewMission()">Start Your First Mission</button>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- New Mission Modal -->
+<div class="modal-overlay" id="missionModal" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Create New Mission</h3>
+      <button class="modal-close" onclick="closeMissionModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label for="location">Deployment Location</label>
+        <input type="text" id="location" placeholder="e.g. Brgy. New Visayas, Panabo City" class="form-input"/>
+      </div>
+      <div class="form-group">
+        <label for="rover_select">Assign Rover</label>
+        <select id="rover_select" class="form-input">
+          {% for r in rovers %}
+          <option value="{{ r.Rover_ID }}">{{ r.Name }} ({{ r.Status }})</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-outline" onclick="closeMissionModal()">Cancel</button>
+      <button class="btn-primary" id="deployMissionBtn" onclick="submitMission()">Deploy Mission</button>
+    </div>
+  </div>
+</div>
+
+<!-- Report Modal -->
+<div class="modal-overlay" id="reportModal" style="display:none">
+  <div class="modal modal-large">
+    <div class="modal-header">
+      <h3>Mission Report</h3>
+      <button class="modal-close" onclick="document.getElementById('reportModal').style.display='none'">✕</button>
+    </div>
+    <div class="modal-body" id="reportContent">Loading…</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Same implementation as reports.html's escapeHtml() — kept identical so
+// both pages behave consistently. Needed here because the report modal
+// renders mission/detection fields via innerHTML; Location in particular
+// is free-form text an operator typed in at mission-creation time, with
+// no server-side sanitization, so without this a Location like
+// '<img src=x onerror=alert(document.cookie)>' would execute in the
+// browser of anyone who later opens this mission's report — a stored
+// XSS that could hijack an Admin's session.
+function escapeHtml(value){
+  return String(value ?? '')
+    .replace(/[&<>"']/g, function(ch){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
+    })
+    .replace(/'/g, '&#39;');
+}
+
+function openNewMission(){ document.getElementById('missionModal').style.display='flex'; }
+function closeMissionModal(){ document.getElementById('missionModal').style.display='none'; }
+
+let _missionSubmitInFlight = false;
+
+async function submitMission(){
+  // Explicit re-entrancy guard, not just btn.disabled: a disabled button
+  // reliably blocks a real physical double-click in every browser, but
+  // doesn't guarantee blocking a second *synthetic* invocation (e.g. an
+  // Enter-key repeat, or the onclick firing again before the DOM has
+  // reflected the disabled state) — this flag is deterministic either way.
+  // The server's own check in create_mission is still the real backstop;
+  // this only avoids the wasted round trip and confusing error alert in
+  // the common case.
+  if(_missionSubmitInFlight) return;
+  _missionSubmitInFlight = true;
+
+  const location = document.getElementById('location').value.trim();
+  const rover_id = document.getElementById('rover_select').value;
+  if(!location){
+    alert('Please enter a location.');
+    _missionSubmitInFlight = false;
+    return;
+  }
+
+  const btn = document.getElementById('deployMissionBtn');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/missions', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({location, rover_id: parseInt(rover_id)})
+    });
+    const data = await res.json();
+    if(data.success){
+      window.location.href = `/monitor/${data.mission_id}`;
+      return; // leaving the page — no need to re-enable
+    } else {
+      alert(data.error || 'Error creating mission');
+    }
+  } finally {
+    btn.disabled = false;
+    _missionSubmitInFlight = false;
+  }
+}
+
+async function endMission(id){
+  if(!confirm('End this mission?')) return;
+  const res = await fetch(`/api/missions/${id}/end`, {method:'POST'});
+  const data = await res.json();
+  if(data.success) location.reload();
+  else alert(data.error);
+}
+
+async function viewReport(id){
+  document.getElementById('reportModal').style.display='flex';
+  document.getElementById('reportContent').innerHTML = '<div class="loading-spinner"></div>';
+  const res = await fetch(`/api/missions/${id}/report`);
+  const d = await res.json();
+  if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${escapeHtml(d.error)}</p>`; return; }
+  const m = d.mission;
+  document.getElementById('reportContent').innerHTML = `
+    <div class="report-section">
+      <h4>Mission Details</h4>
+      <div class="report-grid">
+        <div><label>Mission ID</label><span>M-${String(m.Mission_ID).padStart(3,'0')}</span></div>
+        <div><label>Location</label><span>${escapeHtml(m.Location)}</span></div>
+        <div><label>Rover</label><span>${escapeHtml(m.RoverName || 'N/A')}</span></div>
+        <div><label>Start</label><span class="mono">${escapeHtml(m.StartTime)}</span></div>
+        <div><label>End</label><span class="mono">${escapeHtml(m.EndTime || 'N/A')}</span></div>
+        <div><label>Total Detections</label><span class="badge badge-green">${d.total_detections}</span></div>
+        <div><label>Total Alerts</label><span class="badge badge-red">${d.total_alerts}</span></div>
+      </div>
+    </div>
+    ${d.detections.length ? `
+    <div class="report-section">
+      <h4>Detections</h4>
+      <table class="data-table">
+        <thead><tr><th>Timestamp</th><th>Object</th><th>Category</th><th>Confidence</th></tr></thead>
+        <tbody>${d.detections.map(v=>`
+          <tr>
+            <td class="mono">${escapeHtml(v.Timestamp)}</td>
+            <td>${escapeHtml(v.DetectedObject)}</td>
+            <td><span class="badge badge-green">${escapeHtml(v.Category)}</span></td>
+            <td>${(v.ConfidenceScore*100).toFixed(1)}%</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : '<p style="color:var(--text-muted);padding:1rem">No detections recorded.</p>'}
+    ${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').length ? `
+    <div class="report-section">
+      <h4>Sensor Alerts</h4>
+      <table class="data-table">
+        <thead><tr><th>Timestamp</th><th>Sensor</th><th>Value</th></tr></thead>
+        <tbody>${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').map(s=>`
+          <tr>
+            <td class="mono">${escapeHtml(s.Timestamp)}</td>
+            <td>${escapeHtml(s.SensorType)}</td>
+            <td>${escapeHtml(s.Value)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : '<p style="color:var(--text-muted);padding:1rem">No sensor alerts recorded.</p>'}
+  `;
+}
+async function deleteMission(id){
+  if(!confirm('Permanently delete this mission and all its data?')) return;
+  const res = await fetch(`/api/missions/${id}`, {method:'DELETE'});
+  const d = await res.json();
+  if(d.success) location.reload();
+  else alert(d.error);
+}
+</script>
+{% endblock %}

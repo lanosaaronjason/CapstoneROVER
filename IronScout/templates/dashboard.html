@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block page_title %}Mission Command Center{% endblock %}
+
+{% block content %}
+<div class="dashboard-grid">
+
+  <!-- Stat Cards -->
+  <div class="stats-row">
+    <div class="stat-card">
+      <div class="stat-icon missions">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      </div>
+      <div class="stat-info">
+        <div class="stat-value">{{ total_missions }}</div>
+        <div class="stat-label">Total Missions</div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon active">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      </div>
+      <div class="stat-info">
+        <div class="stat-value">{{ active_missions }}</div>
+        <div class="stat-label">Active Missions</div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon detections">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      </div>
+      <div class="stat-info">
+        <div class="stat-value">{{ total_detections }}</div>
+        <div class="stat-label">Total Detections</div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-icon alerts">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </div>
+      <div class="stat-info">
+        <div class="stat-value">{{ total_alerts }}</div>
+        <div class="stat-label">Sensor Alerts</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rover Status -->
+  <div class="section-card rover-status-card">
+    <div class="card-header">
+      <h3>Rover Status</h3>
+      <span class="badge {% if rover and rover.Status == 'Active' %}badge-green{% else %}badge-gray{% endif %}">
+        {{ rover.Status if rover else 'N/A' }}
+      </span>
+    </div>
+    <div class="rover-status-grid">
+      <div class="rover-stat">
+        <div class="rover-stat-label">Unit</div>
+        <div class="rover-stat-value">{{ rover.Name if rover else '—' }}</div>
+      </div>
+      <div class="rover-stat">
+        <div class="rover-stat-label">Battery</div>
+        <div class="rover-stat-value">
+          <div class="battery-bar">
+            <div class="battery-fill" style="width:{{ rover.BatteryLevel if rover else 0 }}%"></div>
+          </div>
+          {{ '%.1f'|format(rover.BatteryLevel) if rover else '0' }}%
+          <!-- No battery-sensing hardware is wired up yet (see
+               rover_config.BATTERY_MONITORED) — this number is a static
+               seeded default, not a live reading. Labeled honestly
+               rather than presented as if it were real telemetry. -->
+          <div class="rover-stat-caveat" style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">
+            not monitored — no sensor installed
+          </div>
+        </div>
+      </div>
+      <div class="rover-stat">
+        <div class="rover-stat-label">Sensors</div>
+        <div class="rover-stat-value">HC-SR04, MPU6050</div>
+      </div>
+      <div class="rover-stat">
+        <div class="rover-stat-label">Camera</div>
+        <div class="rover-stat-value">RPi Camera Module 3</div>
+      </div>
+      <div class="rover-stat">
+        <div class="rover-stat-label">Detection Model</div>
+        <div class="rover-stat-value" style="color:#22c55e;">best.pt (YOLO11n, Person Detection)</div>
+      </div>
+    </div>
+    {% if rover and rover.Status == 'Idle' %}
+    <a href="{{ url_for('missions') }}" class="btn-primary mt-2">Launch New Mission</a>
+    {% endif %}
+  </div>
+
+  <!-- Recent Missions -->
+  <div class="section-card">
+    <div class="card-header">
+      <h3>Recent Missions</h3>
+      <a href="{{ url_for('missions') }}" class="link-small">View All →</a>
+    </div>
+    {% if recent_missions %}
+    <table class="data-table">
+      <thead>
+        <tr><th>#</th><th>Location</th><th>Start</th><th>Status</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        {% for m in recent_missions %}
+        <tr>
+          <td class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</td>
+          <td>{{ m.Location }}</td>
+          <td class="mono">{{ m.StartTime[:16] }}</td>
+          <td><span class="badge {% if m.Status=='Active' %}badge-green{% else %}badge-gray{% endif %}">{{ m.Status }}</span></td>
+          <td>
+            {% if m.Status == 'Active' %}
+            <a href="{{ url_for('monitor', mission_id=m.Mission_ID) }}" class="btn-sm btn-primary">Monitor</a>
+            {% else %}
+            <a href="{{ url_for('reports') }}" class="btn-sm btn-outline">Report</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty-state">No missions yet. <a href="{{ url_for('missions') }}">Start one →</a></div>
+    {% endif %}
+  </div>
+
+  <!-- Recent Alerts -->
+  <div class="section-card">
+    <div class="card-header">
+      <h3>Recent Alerts</h3>
+      <span class="badge badge-red">{{ total_alerts }} total</span>
+    </div>
+    {% if recent_alerts %}
+    <div class="alert-list">
+      {% for a in recent_alerts %}
+      <div class="alert-item">
+        <div class="alert-icon">
+          {% if a.SensorType == 'MPU6050' %}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+          {% else %}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          {% endif %}
+        </div>
+        <div class="alert-body">
+          <div class="alert-type">{{ a.SensorType }} Alert</div>
+          <div class="alert-detail">Value: {{ a.Value }}</div>
+        </div>
+        <div class="alert-time mono">{{ a.Timestamp[11:16] }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state">No alerts recorded.</div>
+    {% endif %}
+  </div>
+
+</div>
+{% endblock %}

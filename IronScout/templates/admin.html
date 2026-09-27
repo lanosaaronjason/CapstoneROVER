@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}User Management{% endblock %}
+{% block page_title %}User Management{% endblock %}
+
+{% block content %}
+<div class="admin-page">
+  <div class="missions-toolbar">
+    <h2>Operator Accounts</h2>
+    <button class="btn-primary" onclick="document.getElementById('addModal').style.display='flex'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      Add Operator
+    </button>
+  </div>
+
+  <div class="section-card">
+    <table class="data-table">
+      <thead>
+        <tr><th>ID</th><th>Name</th><th>Role</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for op in operators %}
+        <tr>
+          <td class="mono">{{ op.Operator_ID }}</td>
+          <td>{{ op.Name }}</td>
+          <td><span class="badge {% if op.Role=='Admin' %}badge-red{% else %}badge-gray{% endif %}">{{ op.Role }}</span></td>
+          <td>
+            <button class="btn-sm btn-danger" onclick="deleteOp({{ op.Operator_ID }}, '{{ op.Name }}')">Remove</button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="modal-overlay" id="addModal" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Add Operator</h3>
+      <button class="modal-close" onclick="document.getElementById('addModal').style.display='none'">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>Username</label>
+        <input type="text" id="newName" class="form-input" placeholder="Full name"/>
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input type="password" id="newPass" class="form-input" placeholder="Password"/>
+      </div>
+      <div class="form-group">
+        <label>Role</label>
+        <select id="newRole" class="form-input">
+          <option value="Operator">Operator</option>
+          <option value="Admin">Admin</option>
+        </select>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-outline" onclick="document.getElementById('addModal').style.display='none'">Cancel</button>
+      <button class="btn-primary" onclick="addOp()">Create Account</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function addOp(){
+  const name = document.getElementById('newName').value.trim();
+  const password = document.getElementById('newPass').value;
+  const role = document.getElementById('newRole').value;
+  if(!name || !password){ alert('Fill all fields'); return; }
+  const res = await fetch('/api/admin/operators', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name, password, role})
+  });
+  const d = await res.json();
+  if(d.success) location.reload();
+  else alert(d.error);
+}
+async function deleteOp(id, name){
+  if(!confirm(`Remove operator "${name}"?`)) return;
+  const res = await fetch(`/api/admin/operators/${id}`, {method:'DELETE'});
+  const d = await res.json();
+  if(d.success) location.reload();
+  else alert(d.error);
+}
+</script>
+{% endblock %}

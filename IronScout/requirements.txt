@@ -1,0 +1,24 @@
+# IronScout — Laptop Server Requirements
+# ==========================================
+# Installs everything needed to run app.py: the Flask server, YOLO
+# inference, and video processing. Run ON THE LAPTOP:
+#   pip install -r requirements.txt
+#
+# YOLO inference runs HERE, not on the Raspberry Pi — see the
+# 'Project structure' note at the top of app.py. For the Pi's own
+# dependencies, see requirements-rover.txt instead.
+
+Flask==3.0.3
+Flask-SocketIO==5.3.6
+python-socketio==5.11.1
+python-engineio==4.9.0
+
+# ultralytics>=8.3.0 is required to load a YOLO11 model — 8.2.x has no
+# knowledge of the YOLO11 architecture at all (verified: 0 of 206 files
+# in the 8.2.103 package reference it, vs 5 in 8.3.0's). Pinned to the
+# exact version best.pt was trained with (see the training log screenshot
+# in Chapter 2), so the training and deployment environments match.
+ultralytics==8.4.56
+opencv-python==4.9.0.80
+numpy==1.26.4
+requests==2.31.0

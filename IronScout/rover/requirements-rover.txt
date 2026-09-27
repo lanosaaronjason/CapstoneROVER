@@ -1,0 +1,29 @@
+# IronScout — Raspberry Pi Rover Requirements
+# ==============================================
+# Installs everything needed to run rover_controller.py. Run ON THE PI
+# (not the laptop):
+#   pip install -r requirements-rover.txt --break-system-packages
+#
+# Does NOT include ultralytics/torch: YOLO inference runs on the laptop
+# server, not here — see rover_controller.py's module docstring and
+# requirements.txt (laptop).
+#
+# NOTE: picamera2 depends on system libcap headers (via python-prctl) to
+# build. If pip fails with "You need to install libcap development
+# headers", run this first:
+#   sudo apt install -y libcap-dev
+#
+# picamera2 itself depends on system libcamera bindings and is often
+# already present on Raspberry Pi OS, or better installed via apt
+# (sudo apt install -y python3-picamera2) than pip. The same can apply
+# to RPi.GPIO on some Pi OS images. If either import already works,
+# skip that line here rather than let pip fight the system package
+# manager.
+
+RPi.GPIO==0.7.1
+smbus2==0.4.3
+picamera2==0.3.21
+opencv-python==4.9.0.80
+numpy==1.26.4
+requests==2.31.0
+python-socketio[client]==5.11.1

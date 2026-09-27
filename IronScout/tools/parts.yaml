@@ -1,0 +1,22 @@
+# IronScout — body-part detection dataset config
+#
+# The class order here MUST match part_grouping.py's PART_NAMES.
+# If you reorder these, the rover will report the wrong body part.
+#
+# Paths are filled in during Phase 3 and Phase 7. Leave them for now.
+
+path: C:/RoverProject/ml-data/dataset
+train: images/train
+val: images/val
+test: images/test
+
+# 5 classes. There is deliberately NO "person" class — "person" is decided
+# in code by part_grouping.py when 2 or more different parts are found
+# close together.
+nc: 5
+names:
+  0: torso
+  1: arm
+  2: leg
+  3: hand
+  4: foot
