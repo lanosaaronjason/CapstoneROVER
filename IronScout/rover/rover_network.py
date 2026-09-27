@@ -381,7 +381,10 @@ def _wait_for_next_mission():
                 print(f"[ROVER] New mission → {cfg.MISSION_ID}")
                 cfg.mission_ready.set()
                 if not sio.connected:
-                    sio.connect(cfg.SERVER_URL, transports=['websocket'],
+                    # Same non-websocket-only policy as websocket_thread():
+                    # let engineio negotiate rather than demanding an upgrade
+                    # the server may not support.
+                    sio.connect(cfg.SERVER_URL, transports=['polling', 'websocket'],
                                 auth={'token': cfg.ROVER_AUTH_TOKEN}, retry=True)
                 else:
                     sio.emit('join_rover', {'mission_id': cfg.MISSION_ID})
@@ -415,17 +418,33 @@ def websocket_thread():
     if not fetch_active_mission():
         return
 
+    # WebSocket first (lowest latency for control), but never websocket-only.
+    # A server that cannot accept WebSocket upgrades — Flask-SocketIO in
+    # threading mode without simple-websocket installed is the realistic
+    # case — rejects a websocket-only handshake while still serving every
+    # HTTP route normally. That failure mode is invisible from the operator
+    # side: video and mission polling work, telemetry never arrives. Falling
+    # back to polling keeps the rover reporting on a degraded link instead.
+    transport_plan = [['websocket'], ['polling', 'websocket']]
+    attempt = 0
+
     while cfg.running:
-        print(f"[WS] Connecting to {cfg.SERVER_URL}...")
+        transports = transport_plan[min(attempt, len(transport_plan) - 1)]
+        print(f"[WS] Connecting to {cfg.SERVER_URL} via {'+'.join(transports)}...")
         try:
-            sio.connect(cfg.SERVER_URL, transports=['websocket'],
+            sio.connect(cfg.SERVER_URL, transports=transports,
                         auth={'token': cfg.ROVER_AUTH_TOKEN}, retry=True)
+            attempt = 0          # this transport works — prefer it again next time
             sio.wait()
             # sio.wait() only returns once the connection is over for good
             # (reconnection=True already retries ordinary drops
             # internally) — loop back and start a fresh connect attempt
             # rather than letting the thread end.
         except Exception as e:
+            attempt += 1
+            if attempt == 1:
+                print("[WS] WebSocket handshake failed. The server may be "
+                      "missing simple-websocket — falling back to polling.")
             print(f"[WS] Connection failed: {e}. "
                   f"Retrying in {cfg.WS_RECONNECT_FALLBACK_DELAY}s...")
             time.sleep(cfg.WS_RECONNECT_FALLBACK_DELAY)

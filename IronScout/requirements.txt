@@ -13,6 +13,16 @@ Flask-SocketIO==5.3.6
 python-socketio==5.11.1
 python-engineio==4.9.0
 
+# REQUIRED for WebSocket support. Flask-SocketIO runs in 'threading' async
+# mode here (no eventlet/gevent installed), and in that mode it can only
+# accept WebSocket connections when simple-websocket is present. Without
+# it the server silently serves long-polling ONLY: browsers still work
+# (they start on polling), but the rover connects with transports=
+# ['websocket'] and its handshake fails outright — so HTTP discovery,
+# /api/active_mission and the MJPEG video all keep working while every
+# telemetry and detection event silently never arrives. Do not remove.
+simple-websocket==1.0.0
+
 # ultralytics>=8.3.0 is required to load a YOLO11 model — 8.2.x has no
 # knowledge of the YOLO11 architecture at all (verified: 0 of 206 files
 # in the 8.2.103 package reference it, vs 5 in 8.3.0's). Pinned to the

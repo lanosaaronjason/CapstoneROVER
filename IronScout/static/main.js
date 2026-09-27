@@ -22,33 +22,55 @@ document.querySelectorAll('.alert').forEach(el => {
 });
 
 // ─── Theme Toggle ────────────────────────────────────────────────────────────
-function initTheme() {
-  // Check localStorage for saved theme preference
-  const savedTheme = localStorage.getItem('ironscout-theme');
-  
-  if (savedTheme === 'light') {
-    document.body.classList.add('light-mode');
-    updateThemeIcon(true);
-  } else {
-    // Default to dark mode
-    document.body.classList.remove('light-mode');
-    updateThemeIcon(false);
+// The theme itself is applied by a small inline script in the <head> of
+// base.html and login.html, BEFORE the page paints. Applying it only from
+// here meant every load rendered dark first and then flipped to light,
+// which reads as a broken toggle. This file owns the rest: the icon, the
+// button state, and the click handler.
+const THEME_KEY = 'ironscout-theme';
+
+function readStoredTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY);
+  } catch (e) {
+    // Private browsing can make localStorage throw on read as well as write.
+    return null;
   }
+}
+
+function applyTheme(theme) {
+  // Single place that decides what "light" and "dark" look like, so the
+  // page-load path and the click path cannot drift apart. The button's own
+  // styling used to be set only on click, so a reload while in light mode
+  // left a dark-styled button sitting on a light page.
+  const isLight = theme === 'light';
+  const themeToggle = document.getElementById('themeToggle');
+
+  document.body.classList.toggle('light-mode', isLight);
+  if (themeToggle) themeToggle.classList.toggle('light-mode-btn', isLight);
+  updateThemeIcon(isLight);
+}
+
+function currentTheme() {
+  return document.body.classList.contains('light-mode') ? 'light' : 'dark';
+}
+
+function initTheme() {
+  // Re-apply whatever the pre-paint script already chose, rather than
+  // deriving it a second time — one source of truth for the decision.
+  applyTheme(readStoredTheme() === 'light' ? 'light' : currentTheme());
 }
 
 function updateThemeIcon(isLightMode) {
   const moonIcon = document.getElementById('moonIcon');
   const sunIcon = document.getElementById('sunIcon');
   const sunLines = document.querySelectorAll('[id^="sunLine"]');
-  const sunCircle = document.getElementById('sunIcon');
-  
+
   if (isLightMode) {
-    // Show sun icon
     if (moonIcon) moonIcon.style.display = 'none';
     if (sunIcon) sunIcon.style.display = 'block';
     sunLines.forEach(line => line.style.display = 'block');
   } else {
-    // Show moon icon
     if (moonIcon) moonIcon.style.display = 'block';
     if (sunIcon) sunIcon.style.display = 'none';
     sunLines.forEach(line => line.style.display = 'none');
@@ -56,21 +78,13 @@ function updateThemeIcon(isLightMode) {
 }
 
 function toggleTheme() {
-  const isCurrentlyLight = document.body.classList.contains('light-mode');
-  const themeToggle = document.getElementById('themeToggle');
-  
-  if (isCurrentlyLight) {
-    // Switch to dark mode
-    document.body.classList.remove('light-mode');
-    localStorage.setItem('ironscout-theme', 'dark');
-    updateThemeIcon(false);
-    if (themeToggle) themeToggle.classList.remove('light-mode-btn');
-  } else {
-    // Switch to light mode
-    document.body.classList.add('light-mode');
-    localStorage.setItem('ironscout-theme', 'light');
-    updateThemeIcon(true);
-    if (themeToggle) themeToggle.classList.add('light-mode-btn');
+  const next = currentTheme() === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch (e) {
+    // Storage disabled or full: the theme still applies to this page, it
+    // just will not be remembered on the next load.
   }
 }
 

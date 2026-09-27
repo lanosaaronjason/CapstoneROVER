@@ -305,6 +305,20 @@ def register_routes(main):
         mission_start = main._parse_db_datetime(mission['StartTime'])
         mission_end = main._parse_db_datetime(mission['EndTime'])
         recording_path = main._find_mission_recording(mission_id)
+        recording_meta = main._load_recording_metadata(recording_path)
+
+        # Video time 0 is the recording's FIRST FRAME, not the mission's
+        # StartTime. The two differ by however long the rover stream took to
+        # come up, and differ wildly when a server restart mid-mission opened
+        # a fresh file. Measuring offsets from StartTime was what put every
+        # detection marker at the wrong point in the footage. Recordings made
+        # before sidecars existed have no metadata, so StartTime stays as the
+        # fallback — imperfect, but the same behaviour those files always had.
+        timeline_origin = None
+        if recording_meta:
+            timeline_origin = main._parse_db_datetime(recording_meta.get('started_at'))
+        if timeline_origin is None:
+            timeline_origin = mission_start
 
         media_detections = []
         for detection in detections:
@@ -314,13 +328,19 @@ def register_routes(main):
                 if row.get('VideoPath') else None
             )
             detection_time = main._parse_db_datetime(row.get('Timestamp'))
-            if mission_start and detection_time:
-                offset_seconds = max(0.0, (detection_time - mission_start).total_seconds())
-                row['offset_seconds'] = offset_seconds
-                row['offset_label'] = str(datetime.timedelta(seconds=int(offset_seconds)))
+            if timeline_origin and detection_time:
+                raw_offset = (detection_time - timeline_origin).total_seconds()
+                # A negative offset means the detection happened before this
+                # file started recording — it genuinely is not in this
+                # footage. Clamp to 0 so the marker is still reachable, but
+                # flag it so the UI can say so rather than implying a match.
+                row['offset_seconds'] = max(0.0, raw_offset)
+                row['offset_label'] = str(datetime.timedelta(seconds=int(max(0.0, raw_offset))))
+                row['in_recording'] = raw_offset >= 0
             else:
                 row['offset_seconds'] = None
                 row['offset_label'] = '—'
+                row['in_recording'] = False
             media_detections.append(row)
 
         return jsonify_fn({
@@ -328,6 +348,12 @@ def register_routes(main):
             'mission_video_url': (
                 url_for_fn('mission_recording_file', filename=os.path.basename(recording_path))
                 if recording_path else None
+            ),
+            'recording_started_at': (
+                timeline_origin.isoformat() if timeline_origin else None
+            ),
+            'recording_duration': (
+                recording_meta.get('duration_s') if recording_meta else None
             ),
             'mission_duration_hint': (
                 max(0.0, (mission_end - mission_start).total_seconds())

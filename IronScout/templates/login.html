@@ -7,6 +7,26 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"/>
 </head>
 <body class="login-body">
+<script>
+// Applied here, immediately after <body> opens, rather than on
+// DOMContentLoaded: the browser has not painted the page yet, so the
+// saved theme is in place for the first frame. Running it at the end of
+// the document instead made every load flash dark before switching to
+// light. Kept inline and tiny on purpose — an external file would be a
+// network round trip in front of first paint.
+// CSS keys off body.light-mode, so document.body must already exist,
+// which is why this sits here and not in <head>.
+(function () {
+  try {
+    if (localStorage.getItem('ironscout-theme') === 'light') {
+      document.body.classList.add('light-mode');
+    }
+  } catch (e) {
+    // Storage unavailable — fall through to the default dark theme.
+  }
+})();
+</script>
+
   <div class="login-bg">
     <div class="grid-overlay"></div>
     <div class="scan-line"></div>

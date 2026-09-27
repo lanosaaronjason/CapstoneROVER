@@ -51,7 +51,7 @@ from flask import (Flask, render_template, request, jsonify,
 from flask_socketio import SocketIO
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
-import sqlite3, hashlib, datetime, time, glob, threading, secrets
+import sqlite3, hashlib, datetime, time, glob, json, threading, secrets
 import requests as req
 import cv2
 
@@ -137,7 +137,7 @@ ROVER_STREAM_URL = os.getenv("ROVER_STREAM_URL", "http://10.205.71.10:8000/strea
 ROVER_STREAM_CANDIDATES = list(dict.fromkeys(filter(None, [
     ROVER_STREAM_URL,
     "http://10.205.71.10:8000/stream.mjpg",   # phone hotspot — Pi fixed IP
-    "http://192.168.68.74:8000/stream.mjpg",  # router fallback
+    "http://192.168.68.52:8000/stream.mjpg",  # router fallback
 ])))
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -422,8 +422,56 @@ def _resync_active_mission_on_startup():
     recorder.start_recorder(mission_id, RECORDINGS_DIR, camera)
 
 
+def _check_websocket_support():
+    """Warn loudly if the server can only serve long-polling.
+
+    Flask-SocketIO runs in 'threading' async mode here, and in that mode
+    WebSocket upgrades require the simple-websocket package. Without it the
+    server still starts, still serves every HTTP route, and browsers still
+    work (they begin on polling) — but a client that asks for WebSocket
+    only is refused. That is a silent, one-sided failure: video and mission
+    polling look healthy while no telemetry or detection ever arrives.
+    Checked at startup so it shows up in the console, not in a debugging
+    session three weeks later.
+    """
+    try:
+        import simple_websocket  # noqa: F401
+    except ImportError:
+        print("[APP] WARNING: simple-websocket is not installed — this server "
+              "can only serve long-polling. Telemetry from a WebSocket-only "
+              "client will never arrive. Fix with: pip install simple-websocket")
+        return False
+    print("[APP] WebSocket transport available.")
+    return True
+
+
+def _load_recording_metadata(video_path):
+    """Return the sidecar metadata dict for a recording, or None.
+
+    recorder.py writes a JSON sidecar beside every MP4 holding the
+    wall-clock instant of the file's FIRST frame. That instant — not the
+    mission's StartTime — is what video time 0 corresponds to, because the
+    rover stream usually takes a few seconds to come up, and because a
+    server restart mid-mission begins a brand-new file. Reading it back
+    here is what lets the report page line detection markers up with the
+    footage.
+    """
+    if not video_path:
+        return None
+    meta_path = os.path.splitext(video_path)[0] + '.json'
+    try:
+        with open(meta_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        # Missing or corrupt sidecar: recordings made before this existed
+        # have none. Callers fall back to the mission StartTime.
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
 if __name__ == '__main__':
     init_db()
+    _check_websocket_support()
     _resync_active_mission_on_startup()
 
     # Discovery — finds rover IP automatically via UDP broadcast
