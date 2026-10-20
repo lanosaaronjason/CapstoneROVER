@@ -4,11 +4,23 @@ discovery.py — IronScout Laptop-Side Auto-Discovery
 Listens for rover UDP broadcasts and replies with the laptop's IP so both
 sides can discover each other without any hardcoded addresses.
 
-Protocol:
-  Rover broadcasts → "IRONSCOUT_ROVER:<pi-ip>:<mjpeg-port>"
-  Laptop replies   → "IRONSCOUT_SERVER:<laptop-ip>:<flask-port>"
+Protocol (signed with the shared rover token — see app.py's ROVER_AUTH_TOKEN):
+  Rover broadcasts → "IRONSCOUT_ROVER:<pi-ip>:<mjpeg-port>:<nonce>:<rover-sig>"
+  Laptop replies   → "IRONSCOUT_SERVER:<laptop-ip>:<flask-port>:<server-sig>"
 
-On receiving a valid broadcast:
+  rover-sig  = HMAC-SHA256(token, "ROVER|<pi-ip>|<mjpeg-port>|<nonce>")
+  server-sig = HMAC-SHA256(token, "SERVER|<laptop-ip>|<flask-port>|<nonce>")
+
+Why signed: unsigned beacons let anyone on the WiFi broadcast "I am the
+server" — the rover then switched to that address, sent it the rover token
+and, on its next connect, took driving commands from it. The reply signs the
+rover's fresh random nonce (a challenge), so a recorded genuine reply can't
+be replayed later. A timestamp couldn't do that job: the Pi has no
+battery-backed clock, so its time is wrong whenever it boots offline. The
+"ROVER|"/"SERVER|" prefixes stop one side's signature being passed off as
+the other's.
+
+On receiving a valid (correctly signed) broadcast:
   1. Prepends the discovered stream URL to ROVER_STREAM_CANDIDATES so the
      camera reader connects on its next retry cycle.
   2. Replies to the rover's IP on DISCOVERY_PORT — the port the rover's
@@ -18,6 +30,8 @@ On receiving a valid broadcast:
 Runs for the full server lifetime to handle rover restarts and IP changes.
 """
 
+import hashlib
+import hmac
 import time
 import socket
 
@@ -29,6 +43,12 @@ DISCOVERY_PORT = 5005
 ROVER_BEACON   = 'IRONSCOUT_ROVER'
 SERVER_BEACON  = 'IRONSCOUT_SERVER'
 FLASK_PORT     = 5000
+
+
+def beacon_signature(token, role, ip, port, nonce):
+    """HMAC over one beacon's fields. Must match rover_network.py exactly."""
+    msg = f"{role}|{ip}|{port}|{nonce}".encode()
+    return hmac.new(token.encode(), msg, hashlib.sha256).hexdigest()
 
 
 def get_own_ip(peer='8.8.8.8'):
@@ -65,13 +85,15 @@ def resolve_reply_ip(rover_ip):
     return ip
 
 
-def discovery_listener_thread(rover_stream_candidates):
+def discovery_listener_thread(rover_stream_candidates, rover_token):
     """Listen for rover UDP broadcasts and reply with the laptop's IP.
 
     Args:
         rover_stream_candidates: the shared list from app.py — discovered
                                  rover stream URLs are prepended here so the
                                  camera reader picks them up on reconnect.
+        rover_token:             the shared secret both beacons are signed
+                                 with (app.py's ROVER_AUTH_TOKEN).
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -79,6 +101,7 @@ def discovery_listener_thread(rover_stream_candidates):
     print(f"[DISCOVERY] Listening for rover broadcasts on UDP port {DISCOVERY_PORT}...")
 
     last_logged_ip = None
+    warned = set()   # sources already told about a bad beacon — warn once each
 
     while True:
         try:
@@ -88,12 +111,25 @@ def discovery_listener_thread(rover_stream_candidates):
                 continue
 
             parts = msg.split(':')
-            if len(parts) != 3:
+            if len(parts) != 5:
+                # 3 parts = a rover still running the old, unsigned code.
+                if addr[0] not in warned:
+                    warned.add(addr[0])
+                    print(f"[DISCOVERY] Ignoring unsigned rover beacon from {addr[0]}. "
+                          f"Copy the updated IronScout/rover/ folder (incl. .rover_token) to the Pi.")
                 continue
 
-            rover_ip   = parts[1]
-            mjpeg_port = parts[2]
-            if not mjpeg_port.isdigit():
+            _, rover_ip, mjpeg_port, nonce, sig = parts
+            if not mjpeg_port.isdigit() or not nonce:
+                continue
+            expected = beacon_signature(rover_token, 'ROVER', rover_ip, mjpeg_port, nonce)
+            if not hmac.compare_digest(sig.encode(), expected.encode()):
+                # Wrong token on the Pi, or a forged beacon. Either way it
+                # must not add a camera URL or learn this server's address.
+                if addr[0] not in warned:
+                    warned.add(addr[0])
+                    print(f"[DISCOVERY] Ignoring rover beacon with a bad signature from "
+                          f"{addr[0]} (wrong .rover_token on the Pi, or not our rover).")
                 continue
             stream_url = f"http://{rover_ip}:{mjpeg_port}/stream.mjpg"
 
@@ -117,7 +153,8 @@ def discovery_listener_thread(rover_stream_candidates):
             # Reply to the rover's DISCOVERY_PORT, not to addr's ephemeral
             # source port: the rover's listener is bound to DISCOVERY_PORT,
             # and a reply sent anywhere else is silently never read.
-            reply = f"{SERVER_BEACON}:{own_ip}:{FLASK_PORT}".encode()
+            reply_sig = beacon_signature(rover_token, 'SERVER', own_ip, FLASK_PORT, nonce)
+            reply = f"{SERVER_BEACON}:{own_ip}:{FLASK_PORT}:{reply_sig}".encode()
             sock.sendto(reply, (addr[0], DISCOVERY_PORT))
 
         except OSError as e:

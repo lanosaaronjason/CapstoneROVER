@@ -1,12 +1,45 @@
 """
 Run this once to initialize the database with demo data.
-Usage: python init_db.py
+Usage: python init_db.py          (asks before replacing an existing database)
+       python init_db.py --yes    (no prompt, for scripts)
+
+WARNING: this DELETES every table and replaces it with demo data. An
+existing database is backed up first to database/ironscout.db.bak-<time>.
 """
-import sqlite3, hashlib, os, datetime, random
+import sqlite3, os, sys, datetime, random, secrets
 from werkzeug.security import generate_password_hash
 
-DB = os.path.join(os.path.dirname(__file__), 'database', 'ironscout.db')
-os.makedirs('database', exist_ok=True)
+# Both paths from this file's own folder. The folder used to be created
+# relative to the current directory instead, so running this from anywhere
+# but IronScout/ made a stray database/ folder and could not open the DB.
+DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'database', 'ironscout.db')
+os.makedirs(os.path.dirname(DB), exist_ok=True)
+
+if os.path.exists(DB):
+    # This used to wipe the real database the moment it ran — every
+    # mission, reading, detection and account — with no warning.
+    if '--yes' not in sys.argv:
+        print(f"This will DELETE all missions, sensor data, detections and operator\n"
+              f"accounts in:\n  {DB}\nand replace them with demo data.")
+        try:
+            answer = input("Type 'yes' to continue: ")
+        except EOFError:        # no keyboard attached (piped/scheduled run)
+            answer = ''
+        if answer.strip().lower() != 'yes':
+            print("Cancelled — nothing was changed.")
+            sys.exit(0)
+    # sqlite's backup API, not a file copy: it also captures changes still
+    # sitting in the WAL file, which a plain copy of the .db would miss.
+    backup_path = f"{DB}.bak-{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    src, dst = sqlite3.connect(DB), sqlite3.connect(backup_path)
+    src.backup(dst)
+    dst.close(); src.close()
+    print(f"[OK] Existing database backed up to {backup_path}")
+
+# Random per-run passwords for the demo accounts. Fixed ones (admin123 …)
+# were public to anyone who had seen this file, and app.py now warns about
+# exactly those at startup.
+demo_passwords = {name: secrets.token_urlsafe(9) for name in ('Admin', 'Operator1', 'Lanos')}
 
 def h(p):
     """Hash a demo password the same way app.py's real hash_password()
@@ -73,16 +106,16 @@ CREATE TABLE VideoFeed (
     Timestamp       DATETIME NOT NULL,
     DetectedObject  VARCHAR(100),
     ConfidenceScore DECIMAL(5,2),
-    VideoPath       VARCHAR(255) NOT NULL,
+    VideoPath       VARCHAR(255),   -- nullable, as in app.py: no photo = NULL
     Category        VARCHAR(50) DEFAULT 'person',
     FOREIGN KEY (Mission_ID) REFERENCES Missions(Mission_ID)
 );
 """)
 
 # Seed operators
-cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Admin", h("admin123"), "Admin"))
-cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Operator1", h("operator123"), "Operator"))
-cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Lanos", h("lanos123"), "Operator"))
+cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Admin", h(demo_passwords["Admin"]), "Admin"))
+cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Operator1", h(demo_passwords["Operator1"]), "Operator"))
+cur.execute("INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)", ("Lanos", h(demo_passwords["Lanos"]), "Operator"))
 
 # Seed rover
 cur.execute("INSERT INTO Rovers (Name, Status, BatteryLevel) VALUES (?,?,?)", ("IronScout-01", "Idle", 87.5))
@@ -107,16 +140,23 @@ for i, loc in enumerate(locations):
         alert = 'Yes' if dist < 30 else 'No'
         cur.execute("INSERT INTO SensorData (Mission_ID, SensorType, Value, Timestamp, AlertFlag) VALUES (?,?,?,?,?)",
             (mid, 'Ultrasonic', dist, ts.strftime('%Y-%m-%d %H:%M:%S'), alert))
-        tilt = round(random.uniform(-5, 15), 2)
-        talert = 'Yes' if abs(tilt) > 30 else 'No'
-        cur.execute("INSERT INTO SensorData (Mission_ID, SensorType, Value, Timestamp, AlertFlag) VALUES (?,?,?,?,?)",
-            (mid, 'MPU6050', tilt, ts.strftime('%Y-%m-%d %H:%M:%S'), talert))
+        # Roll and Pitch, the names the rover actually sends (its sensor
+        # thread reports both). The old single 'MPU6050' row matched
+        # nothing on the Monitor page and showed as an unknown sensor.
+        for axis in ('Roll', 'Pitch'):
+            tilt = round(random.uniform(-5, 15), 2)
+            talert = 'Yes' if abs(tilt) > 30 else 'No'
+            cur.execute("INSERT INTO SensorData (Mission_ID, SensorType, Value, Timestamp, AlertFlag) VALUES (?,?,?,?,?)",
+                (mid, axis, tilt, ts.strftime('%Y-%m-%d %H:%M:%S'), talert))
     # Detections
     for k in range(random.randint(1, 4)):
         ts = start + datetime.timedelta(minutes=random.randint(5, 80))
         conf = round(random.uniform(0.62, 0.97), 2)
+        # No photo file exists for demo detections, so VideoPath is NULL —
+        # the report then says "No screenshot". The old placeholder
+        # 'stream' made it request /detections/stream: a broken image.
         cur.execute("INSERT INTO VideoFeed (Mission_ID, Timestamp, DetectedObject, ConfidenceScore, VideoPath) VALUES (?,?,?,?,?)",
-            (mid, ts.strftime('%Y-%m-%d %H:%M:%S'), 'person', conf, 'stream'))
+            (mid, ts.strftime('%Y-%m-%d %H:%M:%S'), 'person', conf, None))
 
 # 1 active mission
 cur.execute("INSERT INTO Missions (Operator_ID, Rover_ID, StartTime, Location, Status) VALUES (?,?,?,?,?)",
@@ -126,4 +166,6 @@ cur.execute("UPDATE Rovers SET Status='Active' WHERE Rover_ID=1")
 conn.commit()
 conn.close()
 print("[OK] Database initialized with demo data.")
-print("[OK] Login: Admin/admin123  or  Operator1/operator123")
+print("[OK] Demo logins (shown only now — change them in User Management):")
+for name, pw in demo_passwords.items():
+    print(f"       {name:<10} {pw}")

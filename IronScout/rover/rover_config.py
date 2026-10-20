@@ -27,11 +27,31 @@ MISSION_ID = None                                # set by fetch_active_mission()
 # Shared secret the rover presents when connecting to the Flask server's
 # Socket.IO endpoint, so the server can tell the real rover apart from an
 # unauthenticated client claiming to be one (see socket_handlers.py).
-# Must match ROVER_AUTH_TOKEN in app.py exactly.
-# NOTE: like app.secret_key in app.py, this default is fine for a local
-# academic deployment but should be replaced before any real field use —
-# tracked alongside the other hardcoded-secret cleanup (issue #10).
-ROVER_AUTH_TOKEN = os.getenv("IRONSCOUT_ROVER_TOKEN", "ironscout-rover-2026")
+# Must match ROVER_AUTH_TOKEN in app.py exactly. The laptop generates it on
+# first run into rover/.rover_token — the file beside this one — so copying
+# the rover/ folder to the Pi brings the token along. IRONSCOUT_ROVER_TOKEN
+# overrides the file on either machine.
+ROVER_TOKEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.rover_token')
+
+def _load_rover_token():
+    env_token = os.getenv("IRONSCOUT_ROVER_TOKEN")
+    if env_token:
+        return env_token
+    try:
+        with open(ROVER_TOKEN_PATH, 'r') as f:
+            token = f.read().strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    # No built-in fallback: a default token would be public knowledge. The
+    # server refuses an empty token, so the rover simply can't connect yet.
+    print(f"[AUTH] No rover token found at {ROVER_TOKEN_PATH}.\n"
+          f"[AUTH] Copy IronScout/rover/.rover_token from the laptop (it is "
+          f"created when the server first starts), or set IRONSCOUT_ROVER_TOKEN.")
+    return ""
+
+ROVER_AUTH_TOKEN = _load_rover_token()
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Tunable thresholds
@@ -41,6 +61,19 @@ TELE_INTERVAL    = 0.1    # seconds between sensor readings
 OBSTACLE_DIST    = 10     # cm — distance that triggers obstacle alert
 TILT_LIMIT       = 30     # degrees — tilt angle that triggers tilt alert
 NETWORK_INTERVAL = 1.0    # seconds between network health checks
+
+# Wi-Fi range limit
+# Forward motion is locked once the rover has used about 80% of its Wi-Fi
+# range (about 20% of the signal left) so it cannot drive out of reach.
+# Reverse and turning stay allowed so the operator can drive back into range.
+# Lock when the link is down to RANGE_LIMIT_BARS of 5 latency bars, or the
+# Wi-Fi quality is at or below RANGE_LIMIT_QUALITY_PCT. Unlock only once the
+# link is back above RANGE_RELEASE_BARS and RANGE_RELEASE_QUALITY_PCT. The
+# gap between the two stops the lock flickering at the edge of range.
+RANGE_LIMIT_BARS          = 1     # 1 of 5 bars ≈ 20% signal left
+RANGE_LIMIT_QUALITY_PCT   = 20.0  # % Wi-Fi link quality
+RANGE_RELEASE_BARS        = 3
+RANGE_RELEASE_QUALITY_PCT = 30.0
 
 # Fallback delay for websocket_thread's own outer retry loop. This is a
 # rare-path safety net, not the primary reconnection mechanism — that's
@@ -108,6 +141,7 @@ WIFI_INTERFACE = os.getenv("WIFI_INTERFACE", "wlan0")
 running          = True    # set to False on shutdown to stop all threads
 current_command  = "STOP"  # last executed movement command
 obstacle_blocked = False   # True while an obstacle is within OBSTACLE_DIST
+network_blocked  = False   # True while the rover is near the edge of Wi-Fi range
 battery_level    = 100.0   # placeholder value — meaningless while BATTERY_MONITORED is False
 # No ADC/voltage-sensing hardware is wired up on this rover yet (see the
 # docs' own note that this needs hardware — INA219 or similar). Rather

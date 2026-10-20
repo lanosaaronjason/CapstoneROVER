@@ -43,12 +43,13 @@
 
 {% block scripts %}
 <script>
+// The apostrophe must be in the map itself: the character class above
+// matches it, so a missing entry turned every ' into the text "undefined".
 function escapeHtml(value){
   return String(value ?? '')
     .replace(/[&<>"']/g, function(ch){
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
-    })
-    .replace(/'/g, '&#39;');
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
+    });
 }
 
 function formatDuration(seconds){
@@ -62,12 +63,38 @@ function formatDuration(seconds){
   return `${hours}:${minutes}:${secs}`;
 }
 
+// A detection belongs on the video timeline only if it happened while this
+// file was recording. in_recording is false for one from before the first
+// frame (stream came up late, or a server restart began a new file), and an
+// offset past the file's end happened after recording stopped. Either way
+// the footage does not contain it, so it gets no marker and no seek.
+function isInFootage(p, recordingDuration){
+  if(p.offset_seconds === null || p.offset_seconds === undefined) return false;
+  if(p.in_recording === false) return false;
+  if(recordingDuration && p.offset_seconds > recordingDuration) return false;
+  return true;
+}
+
+// Recordings made before the timing sidecar existed have no record of when
+// their first frame was taken, and some were written at the wrong frame
+// rate (one mission's 2 min ran 4 min in the file). Wall-clock offsets
+// don't line up with those files, so map them proportionally instead: a
+// detection X% into the mission is placed X% into the video. Approximate,
+// but it spreads markers over the whole file instead of bunching them.
+function isLegacyTimeline(report){
+  return report.recording_duration == null && Number(report.mission_duration_hint) > 0;
+}
+
 function jumpReportVideo(report, offsetSeconds){
   const video = document.getElementById('missionVideo');
-  if(!video || !Number.isFinite(Number(offsetSeconds))){
+  // '' means "no position" — Number('') is 0, which used to jump to the start.
+  if(!video || offsetSeconds === '' || offsetSeconds == null || !Number.isFinite(Number(offsetSeconds))){
     return;
   }
-  const target = Number(offsetSeconds);
+  let target = Number(offsetSeconds);
+  if(isLegacyTimeline(report) && Number.isFinite(video.duration) && video.duration > 0){
+    target = (target / Number(report.mission_duration_hint)) * video.duration;
+  }
   if(Number.isFinite(video.duration) && video.duration > 0){
     video.currentTime = Math.min(Math.max(target, 0), video.duration);
   } else {
@@ -81,10 +108,15 @@ async function viewReport(id){
   document.getElementById('reportContent').innerHTML = '<div style="text-align:center;padding:2rem">Loading report…</div>';
   const res = await fetch(`/api/missions/${id}/report`);
   const d   = await res.json();
-  if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${d.error}</p>`; return; }
+  if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${escapeHtml(d.error)}</p>`; return; }
   const m = d.mission;
   const detections = d.detections || [];
   const videoUrl = d.mission_video_url;
+  // The file's own length (from its sidecar) beats the mission's length:
+  // the video starts when the stream comes up, often well after StartTime.
+  const recDuration = d.recording_duration ?? null;
+  const inFootage = detections.filter(p => isInFootage(p, recDuration));
+  const outsideCount = detections.length - inFootage.length;
 
   document.getElementById('reportContent').innerHTML = `
     ${videoUrl ? `
@@ -92,18 +124,22 @@ async function viewReport(id){
       <h4>Mission Recording</h4>
       <div class="report-media-grid">
         <div class="report-video-wrap">
-          <video id="missionVideo" class="report-video" controls preload="metadata" src="${videoUrl}"></video>
+          <video id="missionVideo" class="report-video" controls preload="metadata" src="${escapeHtml(videoUrl)}"></video>
           <div class="report-timeline" id="detectionTimeline">
             <div class="report-timeline-track"></div>
-            ${detections.filter(p => p.offset_seconds !== null && p.offset_seconds !== undefined).map((p, index) => `
+            ${inFootage.map((p, index) => `
               <button type="button"
                       class="report-marker"
-                      data-offset="${p.offset_seconds}"
+                      data-offset="${escapeHtml(p.offset_seconds)}"
                       aria-label="Jump to detection ${index + 1} at ${escapeHtml(p.offset_label)}"
                       title="Detection at ${escapeHtml(p.offset_label)}"></button>
             `).join('')}
           </div>
-          <div class="report-timeline-note">Detection markers are positioned along the saved mission video timeline.</div>
+          <div class="report-timeline-note">Detection markers are positioned along the saved mission video timeline.${
+            outsideCount ? ` ${outsideCount} detection${outsideCount === 1 ? '' : 's'} happened while the video was not recording and ${outsideCount === 1 ? 'has' : 'have'} no marker.` : ''
+          }${
+            isLegacyTimeline(d) ? ' This is an older recording without timing data, so marker positions are approximate.' : ''
+          }</div>
         </div>
         <div class="report-video-summary">
           <div class="report-summary-item">
@@ -112,11 +148,11 @@ async function viewReport(id){
           </div>
           <div class="report-summary-item">
             <span class="report-summary-label">Estimated duration</span>
-            <span class="report-summary-value mono" id="videoDurationLabel">${formatDuration(d.mission_duration_hint)}</span>
+            <span class="report-summary-value mono" id="videoDurationLabel">${formatDuration(recDuration ?? d.mission_duration_hint)}</span>
           </div>
           <div class="report-summary-item">
             <span class="report-summary-label">Detection markers</span>
-            <span class="badge badge-green">${detections.length}</span>
+            <span class="badge badge-green">${inFootage.length}</span>
           </div>
         </div>
       </div>
@@ -129,10 +165,10 @@ async function viewReport(id){
       <h4>Mission Summary</h4>
       <div class="report-grid">
         <div><label>Mission ID</label><span class="mono">M-${String(m.Mission_ID).padStart(3,'0')}</span></div>
-        <div><label>Location</label><span>${m.Location}</span></div>
-        <div><label>Rover</label><span>${m.RoverName || '—'}</span></div>
-        <div><label>Start</label><span class="mono">${m.StartTime}</span></div>
-        <div><label>End</label><span class="mono">${m.EndTime || '—'}</span></div>
+        <div><label>Location</label><span>${escapeHtml(m.Location)}</span></div>
+        <div><label>Rover</label><span>${escapeHtml(m.RoverName || '—')}</span></div>
+        <div><label>Start</label><span class="mono">${escapeHtml(m.StartTime)}</span></div>
+        <div><label>End</label><span class="mono">${escapeHtml(m.EndTime || '—')}</span></div>
         <div><label>Persons Detected</label><span class="badge badge-green">${d.total_detections}</span></div>
         <div><label>Sensor Alerts</label><span class="badge badge-red">${d.total_alerts}</span></div>
       </div>
@@ -142,17 +178,22 @@ async function viewReport(id){
     <div class="report-section">
       <h4>Detection Screenshots (${d.detections.length})</h4>
       <div class="report-detection-gallery">
-        ${d.detections.map((p, index) => `
-          <button type="button" class="report-detection-card" data-seek="${p.offset_seconds ?? ''}">
-            ${p.image_url ? `<img src="${p.image_url}" alt="Detection screenshot ${index + 1}">` : `<div class="report-detection-thumb-empty">No screenshot</div>`}
+        ${d.detections.map((p, index) => {
+          const outside = videoUrl && !isInFootage(p, recDuration);
+          return `
+          <button type="button" class="report-detection-card${outside ? ' outside-recording' : ''}"
+                  data-seek="${outside ? '' : escapeHtml(p.offset_seconds)}"
+                  ${outside ? 'title="This detection happened while the video was not recording"' : ''}>
+            ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" alt="Detection screenshot ${index + 1}">` : `<div class="report-detection-thumb-empty">No screenshot</div>`}
             <div class="report-detection-body">
               <div class="report-detection-top">
-                <span class="mono">${escapeHtml(p.offset_label || '—')}</span>
+                <span class="mono">${outside ? 'Not in recording' : escapeHtml(p.offset_label || '—')}</span>
                 <span class="badge badge-green">${(parseFloat(p.ConfidenceScore||0)*100).toFixed(1)}%</span>
               </div>
               <div class="report-detection-caption">${escapeHtml(p.DetectedObject || 'person')} detected at ${escapeHtml(p.Timestamp)}</div>
             </div>
-          </button>`).join('')}
+          </button>`;
+        }).join('')}
       </div>
     </div>` : `
     <div class="report-section">
@@ -166,9 +207,9 @@ async function viewReport(id){
         <thead><tr><th>Timestamp</th><th>Sensor</th><th>Value</th></tr></thead>
         <tbody>${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').map(s => `
           <tr>
-            <td class="mono">${s.Timestamp}</td>
-            <td>${s.SensorType}</td>
-            <td>${s.Value}</td>
+            <td class="mono">${escapeHtml(s.Timestamp)}</td>
+            <td>${escapeHtml(s.SensorType)}</td>
+            <td>${escapeHtml(s.Value)}</td>
           </tr>`).join('')}
         </tbody>
       </table>
@@ -180,17 +221,19 @@ async function viewReport(id){
     const durationLabel = document.getElementById('videoDurationLabel');
     const markers = Array.from(document.querySelectorAll('.report-marker'));
     const placeMarkers = () => {
-      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number(d.mission_duration_hint || 0);
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number(recDuration || d.mission_duration_hint || 0);
       if(durationLabel){
         durationLabel.textContent = formatDuration(duration);
       }
       if(!duration || !markers.length){
         return;
       }
+      const legacy = isLegacyTimeline(d);
       markers.forEach(marker => {
         const offset = Number(marker.dataset.offset);
         if(Number.isNaN(offset)) return;
-        marker.style.left = `${Math.min(98.5, Math.max(1.5, (offset / duration) * 100))}%`;
+        const fraction = legacy ? offset / Number(d.mission_duration_hint) : offset / duration;
+        marker.style.left = `${Math.min(98.5, Math.max(1.5, fraction * 100))}%`;
       });
     };
 
@@ -209,5 +252,13 @@ async function viewReport(id){
     });
   }
 }
+
+// Opened from the dashboard's Report button (?mission=<id>): show that
+// mission's report straight away. That button used to land on the bare
+// list, leaving the operator to find the mission again.
+(function(){
+  const id = parseInt(new URLSearchParams(window.location.search).get('mission'), 10);
+  if(Number.isInteger(id) && id > 0) viewReport(id);
+})();
 </script>
 {% endblock %}

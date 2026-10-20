@@ -74,7 +74,7 @@
     <div class="modal-body">
       <div class="form-group">
         <label for="location">Deployment Location</label>
-        <input type="text" id="location" placeholder="e.g. Brgy. New Visayas, Panabo City" class="form-input"/>
+        <input type="text" id="location" placeholder="e.g. Brgy. New Visayas, Panabo City" class="form-input" maxlength="200"/>
       </div>
       <div class="form-group">
         <label for="rover_select">Assign Rover</label>
@@ -114,12 +114,13 @@
 // '<img src=x onerror=alert(document.cookie)>' would execute in the
 // browser of anyone who later opens this mission's report — a stored
 // XSS that could hijack an Admin's session.
+// The apostrophe must be in the map itself: the character class above
+// matches it, so a missing entry turned every ' into the text "undefined".
 function escapeHtml(value){
   return String(value ?? '')
     .replace(/[&<>"']/g, function(ch){
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
-    })
-    .replace(/'/g, '&#39;');
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
+    });
 }
 
 function openNewMission(){ document.getElementById('missionModal').style.display='flex'; }
@@ -228,10 +229,16 @@ async function viewReport(id){
   `;
 }
 async function deleteMission(id){
-  if(!confirm('Permanently delete this mission and all its data?')) return;
+  if(!confirm('Permanently delete this mission, its recording and its detection photos?')) return;
   const res = await fetch(`/api/missions/${id}`, {method:'DELETE'});
   const d = await res.json();
-  if(d.success) location.reload();
+  if(d.success){
+    if(d.files_failed && d.files_failed.length){
+      alert(`Mission deleted, but ${d.files_failed.length} file(s) could not be removed ` +
+            `(probably open in another program):\n${d.files_failed.join('\n')}`);
+    }
+    location.reload();
+  }
   else alert(d.error);
 }
 </script>

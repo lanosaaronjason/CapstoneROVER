@@ -4,8 +4,13 @@
 # If you reorder these, the rover will report the wrong body part.
 #
 # Paths are filled in during Phase 3 and Phase 7. Leave them for now.
+#
+# `path` is relative to THIS file (tools/ -> IronScout/ -> repo root), so the
+# project works from any folder or machine. Ultralytics on its own would
+# resolve a relative path against the current directory instead, which is
+# why tools/train.py resolves it before training. Run training through that.
 
-path: C:/RoverProject/ml-data/dataset
+path: ../../ml-data/dataset
 train: images/train
 val: images/val
 test: images/test

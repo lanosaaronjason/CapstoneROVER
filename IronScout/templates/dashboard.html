@@ -61,17 +61,24 @@
       <div class="rover-stat">
         <div class="rover-stat-label">Battery</div>
         <div class="rover-stat-value">
+          {# battery is set only when a real reading arrived recently (see
+             web_routes.dashboard). Otherwise no number is drawn at all: the
+             stored level is an old placeholder, and a full bar beside a
+             small "not monitored" note still read as a real 100%. #}
+          {% if battery %}
           <div class="battery-bar">
-            <div class="battery-fill" style="width:{{ rover.BatteryLevel if rover else 0 }}%"></div>
+            <div class="battery-fill" style="width:{{ battery.level }}%"></div>
           </div>
-          {{ '%.1f'|format(rover.BatteryLevel) if rover else '0' }}%
-          <!-- No battery-sensing hardware is wired up yet (see
-               rover_config.BATTERY_MONITORED) — this number is a static
-               seeded default, not a live reading. Labeled honestly
-               rather than presented as if it were real telemetry. -->
+          {{ '%.1f'|format(battery.level) }}%
           <div class="rover-stat-caveat" style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">
-            not monitored — no sensor installed
+            reported {{ battery.at[11:16] }}
           </div>
+          {% else %}
+          —
+          <div class="rover-stat-caveat" style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">
+            No live battery reading
+          </div>
+          {% endif %}
         </div>
       </div>
       <div class="rover-stat">
@@ -114,7 +121,7 @@
             {% if m.Status == 'Active' %}
             <a href="{{ url_for('monitor', mission_id=m.Mission_ID) }}" class="btn-sm btn-primary">Monitor</a>
             {% else %}
-            <a href="{{ url_for('reports') }}" class="btn-sm btn-outline">Report</a>
+            <a href="{{ url_for('reports', mission=m.Mission_ID) }}" class="btn-sm btn-outline">Report</a>
             {% endif %}
           </td>
         </tr>
@@ -137,7 +144,10 @@
       {% for a in recent_alerts %}
       <div class="alert-item">
         <div class="alert-icon">
-          {% if a.SensorType == 'MPU6050' %}
+          {# Tilt icon. The rover reports tilt as Roll/Pitch; MPU6050 is the
+             older name still on earlier rows. Checking only MPU6050 gave
+             every current tilt alert the obstacle icon. #}
+          {% if a.SensorType in ('Roll', 'Pitch', 'MPU6050') %}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
           {% else %}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>

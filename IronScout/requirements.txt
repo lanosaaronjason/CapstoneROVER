@@ -29,8 +29,6 @@ simple-websocket==1.0.0
 # exact version best.pt was trained with (see the training log screenshot
 # in Chapter 2), so the training and deployment environments match.
 ultralytics==8.4.56
-opencv-python==4.9.0.80
-numpy==1.26.4
+opencv-python==4.13.0.92
+numpy==2.4.4
 requests==2.31.0
-
-requirements==test

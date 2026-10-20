@@ -18,7 +18,6 @@ import socket
 import threading
 import datetime
 import cv2
-import numpy as np
 
 import rover_config as cfg
 

@@ -1,8 +1,14 @@
 """Route registration for the IronScout Flask app."""
 
 import datetime
+import glob
+import hmac
 import os
+import secrets
+import threading
+import time
 
+import cv2
 import numpy as np
 from flask import jsonify, redirect, render_template, request, Response, send_from_directory, session, url_for
 
@@ -39,22 +45,46 @@ def register_routes(main):
     session_obj = session
     send_from_directory_fn = send_from_directory
     response_cls = Response
-    req = main.req
-    cv2 = main.cv2
-    time = main.time
     RECORDINGS_DIR = main.RECORDINGS_DIR
     DETECTIONS_DIR = main.DETECTIONS_DIR
-    ROVER_STREAM_URL = main.ROVER_STREAM_URL
-    BROWSER_ROOM = main.BROWSER_ROOM
-    ROVER_ROOM = main.ROVER_ROOM
 
     @app.route('/')
     def index():
         return redirect_fn(url_for_fn('login'))
 
+    # Failed-login throttle, per client IP. The server listens on every
+    # interface, so without this anyone on the same WiFi can try passwords
+    # as fast as the server answers. In-memory on purpose: a restart
+    # clearing it is harmless, and it needs no schema change.
+    LOGIN_MAX_FAILURES = 5
+    LOGIN_WINDOW_S     = 300   # failures older than this are forgotten
+    _login_failures    = {}    # ip -> [monotonic timestamps of failures]
+    _login_lock        = threading.Lock()
+
+    def _recent_failures(ip, now):
+        """Prune and return this IP's failures inside the window. Caller
+        must hold _login_lock."""
+        recent = [t for t in _login_failures.get(ip, []) if now - t < LOGIN_WINDOW_S]
+        if recent:
+            _login_failures[ip] = recent
+        else:
+            _login_failures.pop(ip, None)
+        return recent
+
     @app.route('/login', methods=['GET', 'POST'])
     def login():
         if request_fn.method == 'POST':
+            ip = request_fn.remote_addr or 'unknown'
+            now = time.monotonic()
+            with _login_lock:
+                recent = _recent_failures(ip, now)
+                if len(recent) >= LOGIN_MAX_FAILURES:
+                    wait_min = max(1, int((LOGIN_WINDOW_S - (now - recent[0])) // 60) + 1)
+                    return render_template_fn(
+                        'login.html',
+                        error=f'Too many failed attempts. Try again in {wait_min} minute(s).'
+                    ), 429
+
             name = request_fn.form.get('username', '').strip()
             pw = request_fn.form.get('password', '')
             conn = get_db()
@@ -68,18 +98,39 @@ def register_routes(main):
             op = conn.execute("SELECT * FROM Operators WHERE Name=?", (name,)).fetchone()
             if op and main.verify_password(conn, op, pw):
                 conn.close()
+                with _login_lock:
+                    _login_failures.pop(ip, None)
                 session_obj['operator_id'] = op['Operator_ID']
                 session_obj['name'] = op['Name']
                 session_obj['role'] = op['Role']
+                # Tags this browser's login so logout can close exactly its
+                # live Socket.IO connections (see disconnect_operator_sockets).
+                session_obj['login_id'] = secrets.token_hex(8)
+                # Permanent = uses PERMANENT_SESSION_LIFETIME (app.py), which
+                # is refreshed on each request: an idle timeout.
+                session_obj.permanent = True
                 return redirect_fn(url_for_fn('dashboard'))
             conn.close()
+            with _login_lock:
+                _login_failures.setdefault(ip, []).append(now)
             return render_template_fn('login.html', error='Invalid credentials.')
         return render_template_fn('login.html')
 
-    @app.route('/logout')
+    @app.route('/logout', methods=['GET', 'POST'])
     def logout():
+        # Only a POST (the sidebar's logout form) signs out. A GET could be
+        # triggered by any other website, e.g. <img src=".../logout">.
+        if request_fn.method != 'POST':
+            return redirect_fn(url_for_fn('dashboard'))
+        login_id = session_obj.get('login_id')
         session_obj.clear()
+        # An open Monitor page in this browser would otherwise keep a live,
+        # still-authorised connection and keep driving after logout.
+        if login_id:
+            main.disconnect_operator_sockets(login_id=login_id)
         return redirect_fn(url_for_fn('login'))
+
+    BATTERY_FRESH_S = 300   # a battery reading older than this is not "live"
 
     @app.route('/dashboard')
     @login_required
@@ -99,7 +150,26 @@ def register_routes(main):
             "WHERE s.AlertFlag='Yes' ORDER BY s.Timestamp DESC LIMIT 5"
         ).fetchall()
         rover = conn.execute("SELECT * FROM Rovers ORDER BY Rover_ID LIMIT 1").fetchone()
+        last_battery = conn.execute(
+            "SELECT Value, Timestamp FROM SensorData WHERE SensorType='Battery' "
+            "ORDER BY Timestamp DESC LIMIT 1"
+        ).fetchone()
         conn.close()
+        # Show a battery level only if one was actually reported recently.
+        # Rovers.BatteryLevel is just the last value ever stored — today that
+        # is an old 100.0 placeholder from before the rover stopped sending
+        # fake battery telemetry, and the dashboard drew it as a full, live
+        # bar. Deciding from fresh readings also means a battery sensor
+        # added later shows up here with no further change.
+        battery = None
+        if last_battery:
+            seen = main._parse_db_datetime(last_battery['Timestamp'])
+            if seen and (datetime.datetime.now() - seen).total_seconds() <= BATTERY_FRESH_S:
+                try:
+                    battery = {'level': max(0.0, min(100.0, float(last_battery['Value']))),
+                               'at': last_battery['Timestamp']}
+                except (TypeError, ValueError):
+                    battery = None
         return render_template_fn(
             'dashboard.html',
             total_missions=total_missions,
@@ -108,6 +178,7 @@ def register_routes(main):
             recent_missions=recent_missions,
             recent_alerts=recent_alerts,
             rover=rover,
+            battery=battery,
             active_missions=get_active_missions_count(),
             operator_name=session_obj.get('name'),
             operator_role=session_obj.get('role')
@@ -143,7 +214,9 @@ def register_routes(main):
             "WHERE m.Mission_ID=?", (mission_id,)
         ).fetchone()
         conn.close()
-        if not mission:
+        # Only an Active mission gets the live control page. A completed
+        # one used to open with working joysticks that still drove the rover.
+        if not mission or mission['Status'] != 'Active':
             return redirect_fn(url_for_fn('missions'))
         return render_template_fn(
             'monitor.html',
@@ -186,14 +259,30 @@ def register_routes(main):
             operator_role=session_obj.get('role')
         )
 
+    MAX_LOCATION_LEN = 200      # the column is VARCHAR(255); 200 is plenty
+    _create_mission_lock = threading.Lock()
+
     @app.route('/api/missions', methods=['POST'])
     @login_required
     def create_mission():
-        data = request_fn.get_json()
-        location = data.get('location', '').strip()
+        # Bad input gets a clear 400. A number for location, a list for
+        # rover_id or a non-JSON body used to crash the route with a 500.
+        data = request_fn.get_json(silent=True) or {}
+        location = data.get('location', '')
         rover_id = data.get('rover_id', 1)
-        if not location:
+        if not isinstance(location, str) or not location.strip():
             return jsonify_fn({'error': 'Location required'}), 400
+        location = location.strip()
+        if len(location) > MAX_LOCATION_LEN:
+            return jsonify_fn({'error': f'Location must be at most {MAX_LOCATION_LEN} characters'}), 400
+        if isinstance(rover_id, bool) or not isinstance(rover_id, int):
+            return jsonify_fn({'error': 'Invalid rover_id'}), 400
+        # Check-then-insert must be one step: two requests at the same moment
+        # (a double click) could both see "no active mission" and both start.
+        with _create_mission_lock:
+            return _create_mission_locked(location, rover_id)
+
+    def _create_mission_locked(location, rover_id):
         now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         conn = get_db()
         # Rover_ID now has FK enforcement (see app.py's get_db()); an invalid
@@ -219,6 +308,7 @@ def register_routes(main):
         conn.commit()
         conn.close()
         main._active_mission_id = mission_id
+        main.release_control()      # a new mission starts with nobody driving
         main.socketio.emit('mission_started', {'mission_id': mission_id, 'location': location})
         recorder.start_recorder(mission_id, main.RECORDINGS_DIR, cam)
         return jsonify_fn({'success': True, 'mission_id': mission_id})
@@ -232,16 +322,34 @@ def register_routes(main):
         if not mission:
             conn.close()
             return jsonify_fn({'error': 'Not found'}), 404
-        conn.execute(
-            "UPDATE Missions SET Status='Completed', EndTime=? WHERE Mission_ID=?",
+        # Only an Active mission can be ended. Ending one that is already
+        # Completed used to fall through to the in-memory reset below and
+        # stop the CURRENT mission's recording and detection logging. The
+        # status check is part of the UPDATE itself, so two simultaneous
+        # requests can't both pass it.
+        cur = conn.execute(
+            "UPDATE Missions SET Status='Completed', EndTime=? "
+            "WHERE Mission_ID=? AND Status='Active'",
             (now, mission_id)
         )
+        if cur.rowcount == 0:
+            conn.close()
+            return jsonify_fn({'error': 'Mission is not active'}), 409
         conn.execute("UPDATE Rovers SET Status='Idle' WHERE Rover_ID=?", (mission['Rover_ID'],))
         conn.commit()
         conn.close()
-        main._active_mission_id = None
+        # The recorder and detection logging belong to the mission this
+        # process is running. A leftover Active row from before a restart
+        # (see app.py's _resync_active_mission_on_startup) must not stop them.
+        is_current = main._active_mission_id == mission_id
+        if is_current:
+            main._active_mission_id = None
+            main.release_control()
+        # Emitted before stop_recorder(), which can block for up to 5 s
+        # finalising the file — the rover stops its motors on this event.
         main.socketio.emit('mission_ended', {'mission_id': mission_id})
-        recorder.stop_recorder()
+        if is_current:
+            recorder.stop_recorder()
         return jsonify_fn({'success': True})
 
     @app.route('/api/missions/<int:mission_id>', methods=['DELETE'])
@@ -256,12 +364,42 @@ def register_routes(main):
         if mission['Status'] == 'Active':
             conn.close()
             return jsonify_fn({'error': 'Cannot delete an active mission'}), 400
+        # Collect this mission's files BEFORE the rows go: the detection
+        # photo names live in VideoFeed. Deleting only the rows used to
+        # leave every MP4 and JPEG on disk for good (rover_recordings grew
+        # to several GB of footage no page could reach any more).
+        photo_names = [r['VideoPath'] for r in conn.execute(
+            "SELECT VideoPath FROM VideoFeed WHERE Mission_ID=? AND VideoPath IS NOT NULL",
+            (mission_id,))]
         conn.execute("DELETE FROM SensorData WHERE Mission_ID=?", (mission_id,))
         conn.execute("DELETE FROM VideoFeed WHERE Mission_ID=?", (mission_id,))
         conn.execute("DELETE FROM Missions WHERE Mission_ID=?", (mission_id,))
         conn.commit()
         conn.close()
-        return jsonify_fn({'success': True})
+
+        # basename() keeps every path inside the two recordings folders even
+        # if a stored name were ever malformed. The trailing "_" in each
+        # pattern stops mission 1 from matching mission 12's files.
+        files = set(glob.glob(os.path.join(RECORDINGS_DIR, f'mission_{mission_id}_*.mp4')))
+        files |= set(glob.glob(os.path.join(RECORDINGS_DIR, f'mission_{mission_id}_*.json')))
+        files |= set(glob.glob(os.path.join(DETECTIONS_DIR, f'detection_{mission_id}_*.jpg')))
+        files |= {os.path.join(DETECTIONS_DIR, os.path.basename(n)) for n in photo_names}
+        removed, freed, failed = 0, 0, []
+        for path in files:
+            if not os.path.isfile(path):
+                continue
+            try:
+                size = os.path.getsize(path)
+                os.remove(path)
+                removed += 1
+                freed += size
+            except OSError as e:     # e.g. the video is open in a player
+                failed.append(os.path.basename(path))
+                print(f"[DELETE] Could not remove {path}: {e}")
+        print(f"[DELETE] Mission {mission_id}: removed {removed} file(s), "
+              f"{freed / 1e6:.1f} MB freed")
+        return jsonify_fn({'success': True, 'files_removed': removed,
+                           'bytes_freed': freed, 'files_failed': failed})
 
     @app.route('/api/ping')
     def api_ping():
@@ -271,6 +409,15 @@ def register_routes(main):
 
     @app.route('/api/active_mission')
     def get_active_mission():
+        # Used by the rover, which has no login session, so it can't sit
+        # behind @login_required. It used to need nothing at all, which let
+        # anyone on the network read the active mission's location. The
+        # rover now sends its shared token; a logged-in operator also passes.
+        token = request_fn.headers.get('X-Rover-Token', '')
+        # Bytes, not str: compare_digest raises on non-ASCII str input.
+        if not (hmac.compare_digest(token.encode(), main.ROVER_AUTH_TOKEN.encode())
+                or 'operator_id' in session_obj):
+            return jsonify_fn({'error': 'Rover token or login required'}), 401
         conn = get_db()
         mission = conn.execute(
             "SELECT Mission_ID, Location FROM Missions WHERE Status='Active' "
@@ -293,8 +440,11 @@ def register_routes(main):
         if not mission:
             conn.close()
             return jsonify_fn({'error': 'Not found'}), 404
+        # Alerts only: both report pages display nothing else, and sending
+        # every reading made one report response tens of thousands of rows.
         sensors = conn.execute(
-            "SELECT * FROM SensorData WHERE Mission_ID=? ORDER BY Timestamp", (mission_id,)
+            "SELECT * FROM SensorData WHERE Mission_ID=? AND AlertFlag='Yes' ORDER BY Timestamp",
+            (mission_id,)
         ).fetchall()
         detections = conn.execute(
             "SELECT * FROM VideoFeed WHERE Mission_ID=? AND DetectedObject IS NOT NULL ORDER BY Timestamp",
@@ -395,17 +545,40 @@ def register_routes(main):
             'detections': [dict(d) for d in detections]
         })
 
+    VALID_ROLES = ('Operator', 'Admin')
+
+    def _password_problem(pw):
+        """Return why a new password is unacceptable, or None if it's fine.
+        Shared by account creation and password reset so the rule is the
+        same everywhere an Admin sets a password."""
+        if not isinstance(pw, str) or len(pw) < 8:
+            return 'Password must be at least 8 characters'
+        if pw in main.KNOWN_DEFAULT_PASSWORDS:
+            return 'That is a known default password — choose another'
+        return None
+
     @app.route('/api/admin/operators', methods=['POST'])
     @login_required
     @admin_required
     def create_operator():
-        data = request_fn.get_json()
-        name = data.get('name', '').strip()
+        data = request_fn.get_json(silent=True) or {}
+        name = str(data.get('name', '')).strip()
         pw = data.get('password', '')
         role = data.get('role', 'Operator')
         if not name or not pw:
             return jsonify_fn({'error': 'Name and password required'}), 400
+        if role not in VALID_ROLES:
+            return jsonify_fn({'error': f'Role must be one of: {", ".join(VALID_ROLES)}'}), 400
+        problem = _password_problem(pw)
+        if problem:
+            return jsonify_fn({'error': problem}), 400
         conn = get_db()
+        # Login looks accounts up by name, so a second account with the same
+        # name could never log in. Case-insensitive so "admin" can't sit
+        # beside "Admin" either.
+        if conn.execute("SELECT 1 FROM Operators WHERE lower(Name)=lower(?)", (name,)).fetchone():
+            conn.close()
+            return jsonify_fn({'error': f'An operator named "{name}" already exists'}), 409
         conn.execute(
             "INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)",
             (name, hash_password(pw), role)
@@ -433,25 +606,34 @@ def register_routes(main):
         conn.execute("DELETE FROM Operators WHERE Operator_ID=?", (op_id,))
         conn.commit()
         conn.close()
+        main.disconnect_operator_sockets(operator_id=op_id)
         return jsonify_fn({'success': True})
 
-    @app.route('/video_feed')
+    @app.route('/api/admin/operators/<int:op_id>/password', methods=['POST'])
     @login_required
-    def video_feed():
-        def generate():
-            while True:
-                for url in main.ROVER_STREAM_CANDIDATES:
-                    try:
-                        r = req.get(url, stream=True, timeout=5)
-                        print(f"[STREAM] Browser proxy connected to {url}")
-                        for chunk in r.iter_content(chunk_size=4096):
-                            yield chunk
-                        break
-                    except Exception as e:
-                        print(f"[STREAM] Rover stream unavailable ({url}): {e}")
-                else:
-                    time.sleep(1)
-        return response_cls(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
+    @admin_required
+    def reset_operator_password(op_id):
+        """Set a new password for any operator, the Admin's own included.
+        This is the only way to move an account off a known default
+        password (see app.py's _warn_default_passwords)."""
+        data = request_fn.get_json(silent=True) or {}
+        problem = _password_problem(data.get('password', ''))
+        if problem:
+            return jsonify_fn({'error': problem}), 400
+        pw = data['password']
+        conn = get_db()
+        cur = conn.execute("UPDATE Operators SET Password_hash=? WHERE Operator_ID=?",
+                           (hash_password(pw), op_id))
+        conn.commit()
+        conn.close()
+        if cur.rowcount == 0:
+            return jsonify_fn({'error': 'Not found'}), 404
+        return jsonify_fn({'success': True})
+
+    # (A /video_feed route used to live here: a raw proxy of the rover's
+    # MJPEG stream that no page used. Each viewer would have opened its own
+    # second connection to the Pi. Every page uses /annotated_feed below,
+    # which shares the server's single camera connection.)
 
     # Pre-built placeholder JPEG — served when rover stream is not yet connected.
     # Keeps MJPEG boundaries flowing so the browser <img> stays connected.

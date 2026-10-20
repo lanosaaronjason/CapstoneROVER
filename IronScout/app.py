@@ -4,6 +4,12 @@ app.py — IronScout Flask Application Entry Point
 Run this file to start the laptop server:
   python3 app.py
 
+Only `python app.py` works. The camera reader, YOLO, discovery threads and
+the active-mission resync are started in the __main__ block at the bottom.
+`flask run` or gunicorn would import this module without them: pages load,
+but there's no video, no detection, the rover is never found, and every
+motion command is dropped (no active mission is known).
+
 Project structure:
   app.py              ← you are here (entry point)
   server/             ← laptop backend modules
@@ -37,6 +43,17 @@ INSTALL (laptop):
 import sys
 import os
 
+# Log output must never crash a thread. When stdout is a file or pipe on
+# Windows (e.g. `python app.py > log.txt`), Python encodes it as cp1252,
+# which has no '→' — and the camera, discovery and recorder threads all
+# print one, so each raised UnicodeEncodeError and died. UTF-8 with
+# errors='replace' can encode anything; a real console is unaffected.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass  # replaced or detached stream (some IDEs) — leave it alone
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_DIR = os.path.join(BASE_DIR, 'server')
 if SERVER_DIR not in sys.path:
@@ -46,14 +63,12 @@ if SERVER_DIR not in sys.path:
 # Imports
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-from flask import (Flask, render_template, request, jsonify,
-                   redirect, url_for, session, Response, send_from_directory)
+from flask import Flask, request, jsonify, redirect, url_for, session
 from flask_socketio import SocketIO
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
-import sqlite3, hashlib, datetime, time, glob, json, threading, secrets
-import requests as req
-import cv2
+import sqlite3, hashlib, datetime, glob, json, threading, secrets
+from urllib.parse import urlparse
 
 # Server modules (from server/)
 import camera
@@ -106,6 +121,51 @@ def _load_or_create_secret_key():
 
 
 app.secret_key = _load_or_create_secret_key()
+
+# Session cookie hardening.
+#  SameSite=Lax: the browser won't attach the login cookie to a POST coming
+#    from another website. Without it, Firefox (which has no Lax default)
+#    let any page an operator opened end the active mission with a plain
+#    <form> POST to /api/missions/<id>/end.
+#  Lifetime: sessions are made permanent at login (web_routes.login) and
+#    refreshed on every request, so this acts as an idle timeout — 12 h
+#    without any page load signs the browser out. It used to be "until the
+#    browser fully closes", which on a shared laptop could be days.
+app.config.update(
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_HTTPONLY=True,
+    PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12),
+)
+
+
+@app.before_request
+def _reject_cross_site_writes():
+    """Refuse state-changing requests sent from another website.
+
+    Browsers put an Origin header on every POST/DELETE (fetch, forms). If it
+    names a different host than this server, the request came from someone
+    else's page — a cross-site request forgery. Second layer behind
+    SameSite, for browsers that ignore it. Requests with no Origin at all
+    (curl, the rover) are left alone: they carry no browser login to abuse.
+    """
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        origin = request.headers.get('Origin')
+        # 'null' is what a sandboxed iframe or a file:// page sends.
+        if origin and (origin == 'null' or urlparse(origin).netloc != request.host):
+            return jsonify({'error': 'Cross-site request refused'}), 403
+
+
+@app.after_request
+def _security_headers(resp):
+    """Stop other sites framing these pages (a framed Monitor page could be
+    used to trick an operator into clicking End Mission or the controls),
+    and stop browsers guessing content types."""
+    resp.headers.setdefault('X-Frame-Options', 'DENY')
+    resp.headers.setdefault('Content-Security-Policy', "frame-ancestors 'none'")
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    resp.headers.setdefault('Referrer-Policy', 'same-origin')
+    return resp
+
 # cors_allowed_origins intentionally omitted (was "*"): engineio then falls
 # back to same-origin only, checked against the request's own Host header.
 # This also means it adapts automatically to whatever IP the laptop has on
@@ -149,13 +209,41 @@ _active_mission_id = None   # set when a mission starts, cleared when it ends
 
 # Shared secret the rover must present when connecting over Socket.IO.
 # Must match ROVER_AUTH_TOKEN in rover_config.py exactly.
-# NOTE: unlike app.secret_key above, this one is still a hardcoded
-# default — it's a shared value both machines must agree on, not a
-# per-deployment secret generated fresh, so the same
-# generate-once-and-persist trick doesn't directly apply. Fine for a
-# local academic deployment; override via IRONSCOUT_ROVER_TOKEN (both
-# here and in rover_config.py) before any real field use.
-ROVER_AUTH_TOKEN = os.getenv("IRONSCOUT_ROVER_TOKEN", "ironscout-rover-2026")
+ROVER_TOKEN_PATH = os.path.join(BASE_DIR, 'rover', '.rover_token')
+
+def _load_or_create_rover_token():
+    """Return the rover's shared secret, generating one on first run.
+
+    The old fixed default ('ironscout-rover-2026') was in the source, so
+    anyone who had seen the code could connect as the rover and write fake
+    telemetry. The generated token is saved INSIDE rover/ on purpose:
+    that whole folder is what gets copied to the Pi, and rover_config.py
+    reads the same file, so the token travels with the code. The
+    IRONSCOUT_ROVER_TOKEN environment variable still overrides it on both
+    machines.
+    """
+    env_token = os.getenv("IRONSCOUT_ROVER_TOKEN")
+    if env_token:
+        return env_token
+    if os.path.exists(ROVER_TOKEN_PATH):
+        with open(ROVER_TOKEN_PATH, 'r') as f:
+            existing = f.read().strip()
+        if existing:
+            return existing
+    token = secrets.token_hex(24)
+    with open(ROVER_TOKEN_PATH, 'w') as f:
+        f.write(token)
+    try:
+        os.chmod(ROVER_TOKEN_PATH, 0o600)
+    except Exception:
+        pass
+    print(f"[AUTH] Generated a new rover token at {ROVER_TOKEN_PATH}.\n"
+          f"[AUTH] Copy it to the Pi once (same place: IronScout/rover/.rover_token),\n"
+          f"[AUTH] e.g.  scp \"{ROVER_TOKEN_PATH}\" pi@<pi-ip>:~/IronScout/rover/\n"
+          f"[AUTH] Until then the rover's connection will be refused.")
+    return token
+
+ROVER_AUTH_TOKEN = _load_or_create_rover_token()
 
 # Per-connection role, set once at Socket.IO handshake and read by every
 # handler in socket_handlers.py. Keyed by request.sid (Flask-SocketIO's
@@ -164,6 +252,13 @@ ROVER_AUTH_TOKEN = os.getenv("IRONSCOUT_ROVER_TOKEN", "ironscout-rover-2026")
 # 'operator' — a browser with a valid logged-in Flask session
 # 'rover'    — presented ROVER_AUTH_TOKEN at connect time
 socket_roles = {}
+
+# Operator sockets only: sid -> (operator_id, login_id). A socket's role is
+# decided once at connect, so without this a Monitor page left open kept
+# driving after its browser logged out or its account was deleted. login_id
+# is a random tag set per login (see web_routes.login) so logging out in one
+# browser closes that browser's pages, not the same account's on a phone.
+socket_operators = {}
 
 def get_active_mission_id():
     """Callable passed to yolo.py so it can read the current mission ID."""
@@ -328,12 +423,28 @@ def init_db():
             Category        VARCHAR(50) DEFAULT 'person',
             FOREIGN KEY (Mission_ID) REFERENCES Missions(Mission_ID)
         );
+
+        -- Every report, dashboard and log query filters by mission or by
+        -- alert flag; without these each one read the whole table, which
+        -- gets slower with every mission recorded. IF NOT EXISTS adds them
+        -- to existing databases on the next start, with no data change.
+        CREATE INDEX IF NOT EXISTS idx_sensor_mission_time ON SensorData(Mission_ID, Timestamp);
+        CREATE INDEX IF NOT EXISTS idx_sensor_alert_time   ON SensorData(AlertFlag, Timestamp);
+        CREATE INDEX IF NOT EXISTS idx_sensor_type_time    ON SensorData(SensorType, Timestamp);
+        CREATE INDEX IF NOT EXISTS idx_video_mission_time  ON VideoFeed(Mission_ID, Timestamp);
+        CREATE INDEX IF NOT EXISTS idx_missions_status     ON Missions(Status, StartTime);
     """)
     if not conn.execute("SELECT 1 FROM Operators").fetchone():
+        # Random first-run password instead of a fixed 'admin123': a fixed
+        # default is the same on every install, so anyone on the network
+        # who knows it can log in as Admin. Printed once, here only.
+        initial_pw = secrets.token_urlsafe(9)
         conn.execute(
             "INSERT INTO Operators (Name, Password_hash, Role) VALUES (?,?,?)",
-            ('Admin', hash_password('admin123'), 'Admin')
+            ('Admin', hash_password(initial_pw), 'Admin')
         )
+        print(f"[DB] Created Admin account. Initial password: {initial_pw}  "
+              f"(change it in User Management after logging in)")
     if not conn.execute("SELECT 1 FROM Rovers").fetchone():
         conn.execute("INSERT INTO Rovers (Name, Status) VALUES ('IronScout-01', 'Idle')")
     conn.commit()
@@ -344,10 +455,31 @@ def init_db():
 # Auth decorators
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+def _is_api_request():
+    """True for the JSON endpoints the page scripts call with fetch().
+    Those must get a JSON error back, not a redirect: fetch() follows the
+    redirect, receives the login page's HTML, and res.json() then throws —
+    so every button failed silently once the session had expired."""
+    return request.path.startswith('/api/')
+
+def operator_exists(operator_id):
+    """True if the account behind a session still exists. A deleted
+    account's session cookie used to keep working until that browser
+    logged out, since only the cookie's presence was checked."""
+    conn = get_db()
+    row = conn.execute("SELECT 1 FROM Operators WHERE Operator_ID=?", (operator_id,)).fetchone()
+    conn.close()
+    return row is not None
+
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
+        if 'operator_id' in session and not operator_exists(session['operator_id']):
+            session.clear()     # account was deleted — end this session
         if 'operator_id' not in session:
+            if _is_api_request():
+                return jsonify({'error': 'Your session has expired. '
+                                         'Reload the page and log in again.'}), 401
             return redirect(url_for('login'))
         return f(*args, **kwargs)
     return decorated
@@ -356,6 +488,8 @@ def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if session.get('role') != 'Admin':
+            if _is_api_request():
+                return jsonify({'error': 'Only an Admin can do this.'}), 403
             return redirect(url_for('dashboard'))
         return f(*args, **kwargs)
     return decorated
@@ -445,6 +579,28 @@ def _check_websocket_support():
     return True
 
 
+KNOWN_DEFAULT_PASSWORDS = ('admin123', 'operator123', 'lanos123')
+
+
+def _warn_default_passwords():
+    """Warn loudly about accounts still using a password that has shipped
+    with this project (the old seed values in app.py and init_db.py).
+    Those are public knowledge to anyone who has seen the code, so any
+    account still on one is effectively unprotected. Checked at startup
+    rather than forced at login so nobody gets locked out mid-mission."""
+    conn = get_db()
+    rows = conn.execute("SELECT Name, Password_hash FROM Operators").fetchall()
+    conn.close()
+    weak = [r['Name'] for r in rows
+            if any(check_password_hash(r['Password_hash'], pw)
+                   or r['Password_hash'] == hashlib.sha256(pw.encode()).hexdigest()
+                   for pw in KNOWN_DEFAULT_PASSWORDS)]
+    if weak:
+        print(f"[AUTH] WARNING: these accounts still use a known default "
+              f"password: {', '.join(weak)}. Anyone on the network can log in "
+              f"as them — reset them in User Management.")
+
+
 def _load_recording_metadata(video_path):
     """Return the sidecar metadata dict for a recording, or None.
 
@@ -471,13 +627,14 @@ def _load_recording_metadata(video_path):
 
 if __name__ == '__main__':
     init_db()
+    _warn_default_passwords()
     _check_websocket_support()
     _resync_active_mission_on_startup()
 
     # Discovery — finds rover IP automatically via UDP broadcast
     threading.Thread(
         target=discovery.discovery_listener_thread,
-        args=(ROVER_STREAM_CANDIDATES,),
+        args=(ROVER_STREAM_CANDIDATES, ROVER_AUTH_TOKEN),
         name="discovery",
         daemon=True
     ).start()

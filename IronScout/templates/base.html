@@ -80,9 +80,13 @@
           <span class="user-role">{{ session.role }}</span>
         </div>
       </div>
-      <a href="{{ url_for('logout') }}" class="logout-btn" title="Logout">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-      </a>
+      {# A POST form, not a link: a GET /logout could be fired by any other
+         website (an <img src>), silently signing the operator out. #}
+      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+        <button type="submit" class="logout-btn" title="Logout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        </button>
+      </form>
     </div>
   </aside>
 
@@ -126,8 +130,8 @@
   {% block auth_content %}{% endblock %}
 {% endif %}
 
-<script src="{{ url_for('static', filename='js/main.js') }}"></script>
-<script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+<script src="{{ url_for('static', filename='main.js') }}"></script>
+<script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 <script>
 function toggleSidebar(){
   const sidebar  = document.getElementById('sidebar');
@@ -145,6 +149,10 @@ function closeSidebar(){
 }
 (function(){
   var globalSocket = io();
+  // Shared with page scripts (monitor.html reuses it) so a page holds ONE
+  // live connection. A second io() call opened a second connection, and
+  // every telemetry/status event then arrived twice in the same tab.
+  window.ironscoutSocket = globalSocket;
   globalSocket.on('connect', function(){
     globalSocket.emit('join_browser', {});
   });
@@ -155,7 +163,10 @@ function closeSidebar(){
     badge.className  = 'status-indicator ' + (active ? 'active' : 'idle');
     text.textContent = active ? 'ACTIVE MISSION' : 'STANDBY';
   }
-  globalSocket.on('rover_status',    function(d){ if(d.online) setStatus(true); });
+  // Mission state only. It used to also flip to ACTIVE MISSION whenever the
+  // rover connected — but the rover stays connected between missions, so
+  // the header claimed a mission while none was running. Rover link state
+  // is shown on the Monitor page instead (#roverLink).
   globalSocket.on('mission_ended',   function(){ setStatus(false); });
   globalSocket.on('mission_started', function(){ setStatus(true); });
 })();

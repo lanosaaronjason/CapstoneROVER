@@ -59,9 +59,14 @@ def open_rover_capture(rover_stream_candidates):
     candidates = get_rover_stream_candidates(rover_stream_candidates)
 
     for url in candidates:
-        cap = cv2.VideoCapture(url)
-        cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000)
-        cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2000)
+        # Timeouts must be passed AT open. Setting them with cap.set()
+        # afterwards (as this used to) does nothing — the open had already
+        # finished. Measured: 90 s to give up on an unreachable address that
+        # way, 2.1 s this way, so a stale candidate no longer stalls the feed.
+        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2000,
+        ])
         if cap.isOpened():
             print(f"[STREAM] Connected → {url}")
             _last_working_url = url

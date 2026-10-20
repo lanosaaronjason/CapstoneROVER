@@ -23,6 +23,13 @@
   <div class="video-panel">
     <div class="video-header">
       <span class="live-badge"><span class="live-dot"></span> LIVE</span>
+      <span class="rover-link" id="roverLink" title="Rover connection to this server">
+        <span class="rover-link-dot"></span><span id="roverLinkText">ROVER …</span>
+      </span>
+      <span class="control-pill" id="controlPill">
+        <span id="controlText">…</span>
+        <button class="btn-sm btn-outline" id="controlBtn" onclick="toggleControl()">Take control</button>
+      </span>
       <span class="mono">{{ mission.RoverName }} → {{ mission.Location }}</span>
       <button class="btn-sm btn-danger" onclick="endMissionNow()">End Mission</button>
     </div>
@@ -94,6 +101,12 @@
       </div>
 
       <div class="controls-divider" style="width:2px;height:140px;background:var(--border);"></div>
+
+      <!-- Emergency stop — works from any device, whoever has control -->
+      <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+        <button type="button" class="estop-btn" onclick="emergencyStop()" title="Emergency stop (Space)">STOP</button>
+        <div style="font-size:10px;color:var(--text-muted);">E-STOP · Space</div>
+      </div>
 
       <!-- Camera Joystick -->
       <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
@@ -177,7 +190,7 @@
         <span id="networkStatusText">Waiting for signal…</span>
         <span class="mono" id="networkBarsText">—</span>
       </div>
-      <div class="network-hint">2 bars = blink warning. 1 bar = sound alarm.</div>
+      <div class="network-hint">2 bars = blink warning. 1 bar = sound alarm + forward locked.</div>
     </div>
     <div class="tele-card">
       <div class="tele-card-title">Detection Log (YOLO)</div>
@@ -228,6 +241,10 @@
       <span class="mob-label">📶 Net</span>
       <span class="mob-value" id="mobNetwork">—</span>
     </div>
+    <div class="mob-stat">
+      <span class="mob-label">🛰 Rover</span>
+      <span class="mob-value" id="mobRover">…</span>
+    </div>
   </div>
 
   <!-- Top right: Detection + Alerts -->
@@ -239,7 +256,9 @@
   </div>
 
   <!-- Top center: End mission button -->
-  <div style="position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:10;">
+  <div style="position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:10;display:flex;gap:6px;align-items:center;">
+    <button class="btn-sm btn-outline control-btn-mob" id="mobControlBtn" onclick="toggleControl()"
+            style="font-size:11px;padding:4px 10px;">Take control</button>
     <button class="btn-sm btn-danger" onclick="endMissionNow()" style="font-size:11px;padding:4px 10px;">End Mission</button>
   </div>
 
@@ -273,6 +292,11 @@
     <div id="mobJoyLabel" style="font-size:9px;color:rgba(255,255,255,0.5);font-family:monospace;text-align:center;margin-top:4px;">STOP</div>
   </div>
 
+  <!-- Bottom centre: emergency stop, between the thumbs -->
+  <div style="position:absolute;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;">
+    <button type="button" class="estop-btn estop-btn-mob" onclick="emergencyStop()">STOP</button>
+  </div>
+
   <!-- Bottom right: Camera joystick -->
   <div class="mobile-overlay mobile-bottom-right">
     <div style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Camera</div>
@@ -304,16 +328,21 @@
 // innerHTML below; SensorType/DetectedObject are currently hardcoded on
 // the rover/YOLO side (not free text), but escaping defensively costs
 // nothing and matches the standard already set in missions.html.
+// The apostrophe must be in the map itself: the character class above
+// matches it, so a missing entry turned every ' into the text "undefined".
 function escapeHtml(value){
   return String(value ?? '')
     .replace(/[&<>"']/g, function(ch){
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[ch];
-    })
-    .replace(/'/g, '&#39;');
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
+    });
 }
 
 const MISSION_ID = {{ mission.Mission_ID }};
-const startTs    = new Date("{{ mission.StartTime }}");
+// StartTime is stored as "YYYY-MM-DD HH:MM:SS". The space form is not part of
+// the JS date standard: Chrome accepts it, Safari (every iPhone browser) can
+// return Invalid Date and the timer showed NaN:NaN:NaN. The "T" form is
+// standard and, with no timezone suffix, is read as local time everywhere.
+const startTs    = new Date("{{ mission.StartTime }}".replace(' ', 'T'));
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const RADIUS = 46;
@@ -327,22 +356,114 @@ const NETWORK_CRITICAL_BARS = 1;
 
 let lastNetworkSeverity = 'good';
 let lastNetworkAlarmAt  = 0;
+let lastForwardBlocked  = false;
 
 // ── Socket ────────────────────────────────────────────────────────────────────
-const socket = io();
-socket.on('connect', () => { socket.emit('join_browser', {}); });
+// Reuse the page's single connection from base.html (which also sends
+// join_browser on every connect/reconnect). io() is only a fallback.
+const socket = window.ironscoutSocket || io();
+if(!window.ironscoutSocket){
+  socket.on('connect', () => { socket.emit('join_browser', {}); });
+}
 
+// Rover link has its own indicator. This used to write into the header's
+// .status-indicator — the mission badge from base.html — so the two
+// scripts overwrote each other and the header showed whichever came last.
 socket.on('rover_status', (d) => {
-  const dot  = document.querySelector('.status-dot');
-  const text = document.querySelector('.status-indicator span:last-child');
-  if(dot && text){
-    dot.style.background = d.online ? 'var(--green)' : 'var(--red)';
-    dot.style.boxShadow  = d.online ? '0 0 8px var(--green)' : 'none';
-    text.textContent     = d.online ? 'ROVER ONLINE' : 'ROVER OFFLINE';
+  const link = document.getElementById('roverLink');
+  const text = document.getElementById('roverLinkText');
+  if(link && text){
+    link.classList.toggle('online',  !!d.online);
+    link.classList.toggle('offline', !d.online);
+    text.textContent = d.online ? 'ROVER ONLINE' : 'ROVER OFFLINE';
+  }
+  const mob = document.getElementById('mobRover');   // phone layout
+  if(mob){
+    mob.textContent = d.online ? 'Online' : 'Offline';
+    mob.style.color = d.online ? '#22c55e' : '#ef4444';
   }
 });
 
-function updateNetworkUi(bars, label, severity, qualityPct, signalDbm){
+// ── Driving control: one device drives at a time ─────────────────────────────
+// The server decides (socket_handlers.py "Driving control"). The first page to
+// drive takes control automatically; any page can take it over in one tap,
+// which stops the rover first. Commands from a page without control are
+// ignored by the server, so this page only has to show the state.
+let iHaveControl  = false;
+let controlHolder = null;
+let estopActive   = false;
+let estopBy       = null;
+
+function renderControl(){
+  const text = document.getElementById('controlText');
+  const pill = document.getElementById('controlPill');
+  const btns = [document.getElementById('controlBtn'), document.getElementById('mobControlBtn')];
+  const label = estopActive   ? `E-STOP by ${estopBy || 'an operator'} — tap Take control to resume`
+              : iHaveControl  ? 'You have control'
+              : controlHolder ? `${controlHolder} has control`
+              : 'No one driving';
+  if(text) text.textContent = label;
+  if(pill){
+    pill.classList.toggle('mine',  iHaveControl);
+    pill.classList.toggle('other', !iHaveControl && !!controlHolder);
+    pill.classList.toggle('estop', estopActive);
+  }
+  btns.forEach(b => {
+    if(!b) return;
+    b.textContent = iHaveControl ? 'Release' : estopActive ? 'Resume driving' : 'Take control';
+    b.title = iHaveControl ? 'Stop the rover and let another device drive'
+                           : 'Stop the rover and drive from this device';
+  });
+}
+
+function toggleControl(){
+  socket.emit(iHaveControl ? 'release_control' : 'take_control', { mission_id: MISSION_ID });
+}
+
+socket.on('control_status', (d) => {
+  const mine = !!d.holder_sid && d.holder_sid === socket.id;
+  // Lost control to another device: let go of this page's controls. Any STOP
+  // this sends is ignored by the server now, so it can't halt the new driver.
+  if(iHaveControl && !mine) releaseAllControls();
+  if(d.estop && !estopActive){
+    releaseAllControls();   // E-STOP: let go of everything on every page
+    addAlert(`🛑 E-STOP by ${escapeHtml(d.estop_by || 'an operator')}`);
+  }
+  iHaveControl  = mine;
+  controlHolder = d.holder;
+  estopActive   = !!d.estop;
+  estopBy       = d.estop_by;
+  renderControl();
+});
+
+// Emergency stop: sent from ANY page, whoever has control. The server stops
+// the rover and latches E-STOP until someone taps "Take control" on purpose.
+function emergencyStop(){
+  releaseAllControls();
+  socket.emit('emergency_stop', { mission_id: MISSION_ID });
+}
+document.addEventListener('keydown', e => {
+  if(e.code === 'Space' && !e.repeat){
+    e.preventDefault();          // Space would otherwise scroll the page
+    emergencyStop();
+  }
+});
+
+let lastDeniedAlertAt = 0;
+socket.on('control_denied', (d) => {
+  // The server repeats this about once a second while a control is held
+  // here without control; one line in the alert feed every 5 s is enough.
+  if(Date.now() - lastDeniedAlertAt > 5000){
+    lastDeniedAlertAt = Date.now();
+    addAlert(d.estop
+      ? '🛑 E-STOP is active — tap "Take control" to resume driving.'
+      : `🔒 ${escapeHtml(d.holder || 'Another device')} has control — tap "Take control" to drive from here.`);
+  }
+  const pill = document.getElementById('controlPill');
+  if(pill){ pill.classList.add('flash'); setTimeout(() => pill.classList.remove('flash'), 600); }
+});
+
+function updateNetworkUi(bars, label, severity, qualityPct, signalDbm, forwardBlocked){
   const barEls = document.querySelectorAll('#networkBars .signal-bar');
   barEls.forEach((bar, index) => {
     bar.classList.toggle('active', index < bars);
@@ -370,15 +491,29 @@ function updateNetworkUi(bars, label, severity, qualityPct, signalDbm){
   const banner = document.getElementById('networkBanner');
   const bannerText = document.getElementById('networkBannerText');
   if(banner && bannerText){
-    if(severity === 'good'){
+    // The rover can lock forward motion on Wi-Fi quality alone while the
+    // latency bars still read "good", so the lock shows the banner too.
+    if(severity === 'good' && !forwardBlocked){
       banner.style.display = 'none';
     } else {
       banner.style.display = 'flex';
-      banner.classList.toggle('critical', severity === 'critical');
-      bannerText.textContent = severity === 'critical'
+      banner.classList.toggle('critical', severity === 'critical' || forwardBlocked);
+      const status = severity === 'critical'
         ? `Network critical — ${bars} bar${bars === 1 ? '' : 's'}`
-        : `Network weak — ${bars} bars`;
+        : severity === 'warning'
+          ? `Network weak — ${bars} bars`
+          : 'Near the edge of Wi-Fi range';
+      bannerText.textContent = forwardBlocked
+        ? `${status} · Forward locked — reverse toward the router`
+        : status;
     }
+  }
+
+  if(forwardBlocked !== lastForwardBlocked){
+    addAlert(forwardBlocked
+      ? '⛔ Forward locked — rover is near the edge of Wi-Fi range. Reverse or turn back.'
+      : '✅ Back in Wi-Fi range — forward unlocked.');
+    lastForwardBlocked = forwardBlocked;
   }
 
   if(severity === 'critical'){
@@ -426,7 +561,7 @@ socket.on('network_status', (d) => {
         : `Link OK — ${latStr}${wifiStr}`;
   }
 
-  updateNetworkUi(bars, label, severity, qualityPct, signalDbm);
+  updateNetworkUi(bars, label, severity, qualityPct, signalDbm, !!d.forward_blocked);
 });
 
 socket.on('sensor_update', (d) => {
@@ -600,15 +735,21 @@ function sendMove(cmd){
   } else {
     // Volatile emit: dropped instead of buffered while disconnected, so stale
     // motion commands are never replayed in a burst when the link recovers.
+    // mission_id lets the server drop commands from a page whose mission
+    // is no longer the active one (see socket_handlers.on_control_command).
     socket.volatile.emit('control_command', {
       command: cmd, speed: 100,
-      curve: curved.includes(cmd) ? CURVE : 1.0
+      curve: curved.includes(cmd) ? CURVE : 1.0,
+      mission_id: MISSION_ID
     });
   }
 }
 
 function sendCam(cmd){
-  socket.emit('camera_command', { command: cmd === 'STOP_CMD' ? 'CAM_STOP' : cmd });
+  socket.emit('camera_command', {
+    command: cmd === 'STOP_CMD' ? 'CAM_STOP' : cmd,
+    mission_id: MISSION_ID
+  });
 }
 
 // ── Desktop joysticks ─────────────────────────────────────────────────────────
@@ -760,14 +901,36 @@ window.addEventListener('pagehide', releaseAllControls);
 document.addEventListener('visibilitychange', () => {
   if(document.visibilityState === 'hidden') releaseAllControls();
 });
-socket.on('disconnect', releaseAllControls);
+socket.on('disconnect', (reason) => {
+  releaseAllControls();
+  // 'io server disconnect' = the server closed us on purpose: this browser
+  // logged out or the account was deleted. Socket.IO won't reconnect by
+  // itself after that, so say why instead of leaving a frozen page.
+  if(reason === 'io server disconnect'){
+    alert('You have been signed out. Log in again to continue.');
+    window.location.href = '/login';
+  }
+});
+
+// Mission ended from anywhere (this page, the Missions list, another
+// operator): this page's controls must stop driving. Without this, a page
+// left open kept working joysticks after its mission was over.
+let endingMissionHere = false;
+socket.on('mission_ended', (d) => {
+  if(d.mission_id != MISSION_ID) return;
+  releaseAllControls();
+  if(endingMissionHere) return;   // endMissionNow() is already navigating away
+  alert('This mission has ended. Returning to Missions.');
+  window.location.href = '/missions';
+});
 
 async function endMissionNow(){
   if(!confirm('End this mission?')) return;
+  endingMissionHere = true;
   const res = await fetch(`/api/missions/${MISSION_ID}/end`, {method:'POST'});
   const d   = await res.json();
   if(d.success) window.location.href = '/missions';
-  else alert(d.error);
+  else { endingMissionHere = false; alert(d.error); }
 }
 
 // ── Beep ──────────────────────────────────────────────────────────────────────
@@ -875,11 +1038,13 @@ function playNetworkAlarm(){
 
 // ── Elapsed timer ─────────────────────────────────────────────────────────────
 setInterval(() => {
-  const diff = Math.floor((Date.now()-startTs)/1000);
+  // Clamped at 0: a phone clock a few seconds behind the laptop's would
+  // otherwise show negative parts like 00:00:-3.
+  const diff = Math.max(0, Math.floor((Date.now()-startTs)/1000));
   const h=String(Math.floor(diff/3600)).padStart(2,'0');
   const m=String(Math.floor((diff%3600)/60)).padStart(2,'0');
   const s=String(diff%60).padStart(2,'0');
-  const t = `${h}:${m}:${s}`;
+  const t = Number.isNaN(startTs.getTime()) ? '--:--:--' : `${h}:${m}:${s}`;
   document.getElementById('elapsedTime').textContent = t;
   document.getElementById('mobElapsed').textContent  = t;
 }, 1000);

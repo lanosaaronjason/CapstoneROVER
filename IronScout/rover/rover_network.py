@@ -7,9 +7,14 @@ Responsibilities:
   - Telemetry and network status emission
   - Round-trip latency measurement (primary signal strength metric)
   - WiFi context reading (secondary metric, supplemental label only)
+  - Wi-Fi range limit (locks forward motion near the edge of range)
   - Mission polling (fetch_active_mission, _wait_for_next_mission)
 """
 
+import collections
+import hashlib
+import hmac
+import secrets
 import time
 import socket
 import threading
@@ -18,6 +23,8 @@ import socketio as sio_client
 
 import rover_config as cfg
 from rover_hardware import execute_command
+
+FORWARD_COMMANDS = ('FORWARD', 'FORWARD_LEFT', 'FORWARD_RIGHT')
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # WebSocket client
@@ -56,7 +63,9 @@ def on_command(data):
     cmd   = data.get('command', 'STOP')
     speed = int(data.get('speed', 80))
     curve = float(data.get('curve', 1.0))
-    if cfg.obstacle_blocked and cmd in ('FORWARD', 'FORWARD_LEFT', 'FORWARD_RIGHT'):
+    # Obstacle ahead, or near the edge of Wi-Fi range: refuse to go forward.
+    # Reverse and turns still go through so the rover can back out.
+    if (cfg.obstacle_blocked or cfg.network_blocked) and cmd in FORWARD_COMMANDS:
         execute_command('STOP', speed=0)
         return
     execute_command(cmd, speed=speed, curve=curve)
@@ -177,6 +186,20 @@ def _latency_to_bars(latency_ms):
             return bars
     return 1  # >= 800ms but still responding
 
+def _range_limit_state(bars, quality_pct):
+    """Classify one reading for the Wi-Fi range limit.
+
+    Returns 'limit' near the edge of range (about 80% of it used),
+    'clear' once comfortably back inside it, and None in between, where
+    the lock keeps whatever state it already has."""
+    weak_wifi = quality_pct is not None and quality_pct <= cfg.RANGE_LIMIT_QUALITY_PCT
+    if bars <= cfg.RANGE_LIMIT_BARS or weak_wifi:
+        return 'limit'
+    good_wifi = quality_pct is None or quality_pct >= cfg.RANGE_RELEASE_QUALITY_PCT
+    if bars >= cfg.RANGE_RELEASE_BARS and good_wifi:
+        return 'clear'
+    return None
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Network health thread
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -185,12 +208,15 @@ def network_thread():
     """Monitor Pi→laptop control link via round-trip latency.
     Blocks until mission_ready fires so emissions always carry a valid mission_id.
     Uses a spike filter — severity must be confirmed across 2 consecutive
-    readings before escalating to avoid false alarms."""
+    readings before escalating to avoid false alarms. The same filter
+    applies to the Wi-Fi range limit, which locks forward motion."""
     CONFIRM_COUNT    = 2
     last_emit        = 0.0
     last_payload     = None
     pending_severity = 'good'
     confirm_streak   = 0
+    pending_range    = None
+    range_streak     = 0
 
     print("[OK] Network thread started — waiting for mission...")
     cfg.mission_ready.wait()
@@ -222,6 +248,28 @@ def network_thread():
         # Secondary: WiFi context for the UI label
         wifi = read_wifi_context()
 
+        # Wi-Fi range limit — confirmed across CONFIRM_COUNT readings like
+        # the severity above, so one slow ping cannot lock or unlock it.
+        quality_pct = wifi['quality_pct'] if wifi else None
+        range_state = _range_limit_state(bars, quality_pct)
+        link_desc   = f"{bars}/5 bars" + (f", {quality_pct:.0f}% Wi-Fi" if quality_pct is not None else "")
+        if range_state is not None and range_state == pending_range:
+            range_streak += 1
+        else:
+            pending_range = range_state
+            range_streak  = 1
+        if range_streak >= CONFIRM_COUNT:
+            if range_state == 'limit' and not cfg.network_blocked:
+                cfg.network_blocked = True
+                if cfg.current_command in FORWARD_COMMANDS:
+                    execute_command('STOP', speed=0)
+                print(f"[NET] Near the edge of Wi-Fi range ({link_desc}) "
+                      f"— forward motion locked.")
+            elif range_state == 'clear' and cfg.network_blocked:
+                cfg.network_blocked = False
+                print(f"[NET] Back in Wi-Fi range ({link_desc}) "
+                      f"— forward motion unlocked.")
+
         # Determine mode for browser label
         if latency_ms is not None:
             mode = 'connected'
@@ -238,6 +286,7 @@ def network_thread():
             'bars':        bars,
             'warning':     confirmed == 'warning',
             'critical':    confirmed == 'critical',
+            'forward_blocked': cfg.network_blocked,
         }
 
         if payload != last_payload:
@@ -251,25 +300,47 @@ def network_thread():
 # Auto-discovery thread
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-def _handle_server_beacon(data):
+def _beacon_signature(role, ip, port, nonce):
+    """HMAC over one beacon's fields. Must match server/discovery.py exactly
+    (see its module docstring for the full protocol and why it is signed)."""
+    msg = f"{role}|{ip}|{port}|{nonce}".encode()
+    return hmac.new(cfg.ROVER_AUTH_TOKEN.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def _handle_server_beacon(data, nonces):
     """Parse one received datagram and adopt it if it is a valid server beacon.
 
     Returns True when cfg.SERVER_URL now holds a usable server address.
-    Rejects loopback addresses: a laptop with no default route (rover hotspot
-    with no internet) can otherwise advertise 127.0.0.1, which would leave the
-    rover pointing its WebSocket and mission polling at itself.
+
+    The reply must carry a signature over one of our own recent broadcast
+    nonces. Without that, anyone on the WiFi could broadcast "I am the
+    server": the rover switched to that address, sent it the rover token
+    with its next mission poll, and took driving commands from it after its
+    next connect. A recorded genuine reply is useless to an attacker — it
+    signs a nonce we have already stopped accepting.
+
+    Also rejects loopback addresses: a laptop with no default route (rover
+    hotspot with no internet) can otherwise advertise 127.0.0.1, which would
+    leave the rover pointing its WebSocket and mission polling at itself.
     """
     msg = data.decode('utf-8', errors='ignore').strip()
     if not msg.startswith(cfg.SERVER_BEACON + ':'):
         return False
 
     parts = msg.split(':')
-    if len(parts) != 3:
+    if len(parts) != 4:
         return False
 
-    server_ip, server_port = parts[1], parts[2]
+    server_ip, server_port, sig = parts[1], parts[2], parts[3]
     if server_ip.startswith('127.') or not server_port.isdigit():
         print(f"[DISCOVERY] Ignoring unusable server beacon: {msg}")
+        return False
+    if not cfg.ROVER_AUTH_TOKEN or not any(
+            hmac.compare_digest(sig.encode(),
+                                _beacon_signature('SERVER', server_ip, server_port, n).encode())
+            for n in nonces):
+        print(f"[DISCOVERY] Ignoring server beacon from {server_ip} with a bad "
+              f"signature (wrong .rover_token, or not our laptop).")
         return False
 
     discovered = f"http://{server_ip}:{server_port}"
@@ -283,8 +354,9 @@ def _handle_server_beacon(data):
 def discovery_thread():
     """Broadcast rover IP via UDP and wait for laptop to reply with its IP.
 
-    Broadcast → "IRONSCOUT_ROVER:<pi-ip>:8000"
-    Reply     ← "IRONSCOUT_SERVER:<laptop-ip>:5000"
+    Broadcast → "IRONSCOUT_ROVER:<pi-ip>:8000:<nonce>:<rover-sig>"
+    Reply     ← "IRONSCOUT_SERVER:<laptop-ip>:5000:<server-sig over nonce>"
+    (both signed with the rover token — see server/discovery.py)
 
     Fires server_discovered event when SERVER_URL is set so websocket_thread
     can unblock and connect. Keeps broadcasting after discovery to handle
@@ -308,16 +380,24 @@ def discovery_thread():
     sock.bind(('', cfg.DISCOVERY_PORT))
 
     last_ip = None
-    beacon  = None
+    # Our last two challenges. A reply to one cycle's broadcast can land in
+    # the next cycle's listen window, so the previous nonce stays valid too.
+    nonces  = collections.deque(maxlen=2)
+
+    if not cfg.ROVER_AUTH_TOKEN:
+        print("[DISCOVERY] No rover token — can't sign beacons or verify the "
+              "server. Copy IronScout/rover/.rover_token from the laptop.")
 
     while cfg.running:
-        # Rebuild the beacon whenever our own IP changes (hotspot reconnect,
-        # DHCP lease change) so we never advertise a stale stream address.
         own_ip = _get_own_ip()
         if own_ip != last_ip:
             last_ip = own_ip
-            beacon  = f"{cfg.ROVER_BEACON}:{own_ip}:{cfg.MJPEG_PORT}".encode()
             print(f"[DISCOVERY] Broadcasting rover at {own_ip}:{cfg.MJPEG_PORT} ...")
+        # Fresh challenge every broadcast; the laptop must sign it back.
+        nonce = secrets.token_hex(8)
+        nonces.append(nonce)
+        sig    = _beacon_signature('ROVER', own_ip, cfg.MJPEG_PORT, nonce)
+        beacon = f"{cfg.ROVER_BEACON}:{own_ip}:{cfg.MJPEG_PORT}:{nonce}:{sig}".encode()
 
         try:
             sock.sendto(beacon, (cfg.DISCOVERY_BCAST, cfg.DISCOVERY_PORT))
@@ -341,13 +421,25 @@ def discovery_thread():
             except OSError as e:
                 print(f"[DISCOVERY] Recv error: {e}")
                 break
-            _handle_server_beacon(data)
+            _handle_server_beacon(data, nonces)
 
         time.sleep(cfg.DISCOVERY_INTERVAL)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Mission detection
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+def _get_active_mission():
+    """GET /api/active_mission with the rover token. The server refuses the
+    request without it (it would otherwise reveal the mission location to
+    anyone on the network). Returns the decoded JSON."""
+    r = requests.get(f"{cfg.SERVER_URL}/api/active_mission", timeout=3,
+                     headers={'X-Rover-Token': cfg.ROVER_AUTH_TOKEN})
+    d = r.json()
+    if r.status_code == 401:
+        print(f"[ROVER] Server refused the rover token ({d.get('error')}). "
+              f"Copy IronScout/rover/.rover_token from the laptop to this Pi.")
+    return d
 
 def fetch_active_mission():
     """Poll /api/active_mission until a mission is found.
@@ -356,8 +448,7 @@ def fetch_active_mission():
     print("[ROVER] Waiting for active mission...")
     while cfg.running:
         try:
-            r = requests.get(f"{cfg.SERVER_URL}/api/active_mission", timeout=3)
-            d = r.json()
+            d = _get_active_mission()
             if d.get('found'):
                 cfg.MISSION_ID = d['mission_id']
                 print(f"[ROVER] Mission {cfg.MISSION_ID} — {d.get('location', '')}")
@@ -374,8 +465,7 @@ def _wait_for_next_mission():
     Reconnects WebSocket and fires mission_ready when found."""
     while cfg.running and cfg.MISSION_ID is None:
         try:
-            r = requests.get(f"{cfg.SERVER_URL}/api/active_mission", timeout=3)
-            d = r.json()
+            d = _get_active_mission()
             if d.get('found'):
                 cfg.MISSION_ID = d['mission_id']
                 print(f"[ROVER] New mission → {cfg.MISSION_ID}")

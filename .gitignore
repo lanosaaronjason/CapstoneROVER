@@ -1,0 +1,10 @@
+IronScout/rover_recordings/
+ml-data/
+snippet_screenshots/
+
+
+# Secrets, local DB, Python caches
+IronScout/.flask_secret_key
+IronScout/database/
+__pycache__/
+*.pyc

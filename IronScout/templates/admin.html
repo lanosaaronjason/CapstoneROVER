@@ -24,7 +24,12 @@
           <td>{{ op.Name }}</td>
           <td><span class="badge {% if op.Role=='Admin' %}badge-red{% else %}badge-gray{% endif %}">{{ op.Role }}</span></td>
           <td>
-            <button class="btn-sm btn-danger" onclick="deleteOp({{ op.Operator_ID }}, '{{ op.Name }}')">Remove</button>
+            <button class="btn-sm btn-outline" data-id="{{ op.Operator_ID }}" data-name="{{ op.Name }}"
+                    onclick="openResetPw(this.dataset.id, this.dataset.name)">Reset Password</button>
+            {# Name passed via data-* — inside onclick's JS string the browser
+               decodes Jinja's &#39; back to ', so a quote in a name broke out. #}
+            <button class="btn-sm btn-danger" data-id="{{ op.Operator_ID }}" data-name="{{ op.Name }}"
+                    onclick="deleteOp(this.dataset.id, this.dataset.name)">Remove</button>
           </td>
         </tr>
         {% endfor %}
@@ -46,7 +51,7 @@
       </div>
       <div class="form-group">
         <label>Password</label>
-        <input type="password" id="newPass" class="form-input" placeholder="Password"/>
+        <input type="password" id="newPass" class="form-input" placeholder="At least 8 characters" autocomplete="new-password"/>
       </div>
       <div class="form-group">
         <label>Role</label>
@@ -59,6 +64,29 @@
     <div class="modal-footer">
       <button class="btn-outline" onclick="document.getElementById('addModal').style.display='none'">Cancel</button>
       <button class="btn-primary" onclick="addOp()">Create Account</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="resetPwModal" style="display:none">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Reset Password — <span id="resetPwName"></span></h3>
+      <button class="modal-close" onclick="closeResetPw()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>New Password</label>
+        <input type="password" id="resetPw1" class="form-input" placeholder="At least 8 characters" autocomplete="new-password"/>
+      </div>
+      <div class="form-group">
+        <label>Confirm Password</label>
+        <input type="password" id="resetPw2" class="form-input" autocomplete="new-password"/>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-outline" onclick="closeResetPw()">Cancel</button>
+      <button class="btn-primary" onclick="submitResetPw()">Save Password</button>
     </div>
   </div>
 </div>
@@ -77,6 +105,31 @@ async function addOp(){
   });
   const d = await res.json();
   if(d.success) location.reload();
+  else alert(d.error);
+}
+let resetPwId = null;
+function openResetPw(id, name){
+  resetPwId = id;
+  document.getElementById('resetPwName').textContent = name;
+  document.getElementById('resetPw1').value = '';
+  document.getElementById('resetPw2').value = '';
+  document.getElementById('resetPwModal').style.display = 'flex';
+}
+function closeResetPw(){
+  document.getElementById('resetPwModal').style.display = 'none';
+  resetPwId = null;
+}
+async function submitResetPw(){
+  const pw1 = document.getElementById('resetPw1').value;
+  const pw2 = document.getElementById('resetPw2').value;
+  if(pw1.length < 8){ alert('Password must be at least 8 characters.'); return; }
+  if(pw1 !== pw2){ alert('Passwords do not match.'); return; }
+  const res = await fetch(`/api/admin/operators/${resetPwId}/password`, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({password: pw1})
+  });
+  const d = await res.json();
+  if(d.success){ closeResetPw(); alert('Password updated.'); }
   else alert(d.error);
 }
 async function deleteOp(id, name){

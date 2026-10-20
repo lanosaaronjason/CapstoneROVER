@@ -27,6 +27,10 @@ import cv2
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 _recorder_thread = None
+# One stop Event PER recording, not one shared Event. A shared one was
+# cleared by start_recorder() for the new mission — which silently revived
+# a previous recorder still finalising its file (stop_recorder() only waits
+# 5 s), leaving two recorders running and the old one never stopping.
 _recorder_stop   = threading.Event()
 
 # The declared container fps and the actual write cadence must always match
@@ -58,8 +62,8 @@ def _write_sidecar(meta_path, payload):
         print(f"[VIDEO] Could not write recording metadata: {e}")
 
 
-def _record_stream(mission_id, recordings_dir, camera_module):
-    """Write raw frames to an MP4 file until _recorder_stop is set.
+def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
+    """Write raw frames to an MP4 file until this recording's stop_event is set.
 
     Timeline guarantee
     ------------------
@@ -103,7 +107,7 @@ def _record_stream(mission_id, recordings_dir, camera_module):
 
     print(f"[VIDEO] Recording → {vpath}")
     try:
-        while not _recorder_stop.is_set():
+        while not stop_event.is_set():
             with camera_module.latest_frame_lock:
                 frame = (camera_module.latest_frame.copy()
                          if camera_module.latest_frame is not None else None)
@@ -199,13 +203,16 @@ def _record_stream(mission_id, recordings_dir, camera_module):
 
 
 def start_recorder(mission_id, recordings_dir, camera_module):
-    """Start a new recording for the given mission."""
-    global _recorder_thread
-    _recorder_stop.clear()
+    """Start a new recording for the given mission. Any recording still
+    running is told to stop first — it keeps its own Event, so the new one
+    can never un-stop it."""
+    global _recorder_thread, _recorder_stop
+    stop_recorder()
+    _recorder_stop = threading.Event()
     _recorder_thread = threading.Thread(
         target=_record_stream,
-        args=(mission_id, recordings_dir, camera_module),
-        name="recorder",
+        args=(mission_id, recordings_dir, camera_module, _recorder_stop),
+        name=f"recorder-{mission_id}",
         daemon=True
     )
     _recorder_thread.start()

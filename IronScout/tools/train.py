@@ -20,7 +20,12 @@ Usage
 from __future__ import annotations
 
 import argparse
+import tempfile
 from pathlib import Path
+
+# Defaults resolve from this file, not the current directory: the old
+# Path("tools/parts.yaml") only worked when run from inside IronScout/.
+TOOLS_DIR = Path(__file__).resolve().parent
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train the IronScout 5-class body-part model.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--data", type=Path, default=Path("tools/parts.yaml"))
+    p.add_argument("--data", type=Path, default=TOOLS_DIR / "parts.yaml")
     p.add_argument("--model", default="yolo11n.pt",
                    help="Always start from the COCO-pretrained nano model. "
                         "It already knows what people look like.")
@@ -76,10 +81,11 @@ def main(argv=None) -> int:
 
     if not args.data.is_file():
         raise SystemExit(f"Config not found: {args.data}")
+    data_yaml = resolve_dataset_yaml(args.data)
 
     model = YOLO(args.model)
     model.train(
-        data=str(args.data),
+        data=str(data_yaml),
         epochs=epochs,
         imgsz=imgsz,
         batch=batch,
@@ -107,10 +113,42 @@ def main(argv=None) -> int:
         flipud=0.0,
     )
 
-    best = Path("runs/detect") / args.name / "weights" / "best.pt"
-    print(f"\nDone. Model: {best}")
-    print("Check runs/detect/%s/results.png for the training curves." % args.name)
+    # Ask the trainer where it actually saved, rather than assuming
+    # runs/detect/<name>: Ultralytics adds a suffix (phase42, phase43 …)
+    # when the name is taken, and the folder is relative to wherever this
+    # was launched from.
+    save_dir = Path(model.trainer.save_dir)
+    print(f"\nDone. Model: {save_dir / 'weights' / 'best.pt'}")
+    print(f"Check {save_dir / 'results.png'} for the training curves.")
     return 0
+
+
+def resolve_dataset_yaml(yaml_path: Path) -> Path:
+    """Return a dataset yaml whose `path` is absolute.
+
+    parts.yaml keeps `path` relative to itself so the project works on any
+    machine. Ultralytics would resolve that against the CURRENT directory
+    (or its own datasets folder), not the yaml's, so a relative path is
+    rewritten here into a temporary copy. An absolute path is used as is.
+    """
+    import yaml   # PyYAML — always installed with ultralytics
+
+    yaml_path = yaml_path.resolve()
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+    dataset = Path(str(cfg.get("path", "")))
+    if not dataset.is_absolute():
+        dataset = (yaml_path.parent / dataset).resolve()
+    if not dataset.is_dir():
+        raise SystemExit(f"Dataset folder not found: {dataset}\n"
+                         f"(from 'path' in {yaml_path})")
+    if str(dataset) == str(cfg.get("path")):
+        return yaml_path
+    cfg["path"] = dataset.as_posix()
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8")
+    with tmp:
+        yaml.safe_dump(cfg, tmp, sort_keys=False)
+    print(f"  Dataset    : {dataset}")
+    return Path(tmp.name)
 
 
 if __name__ == "__main__":

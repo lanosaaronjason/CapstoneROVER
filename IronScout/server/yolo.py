@@ -28,15 +28,21 @@ import cv2
 # YOLO model
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+# Resolved from this file's location (IronScout/server/ -> IronScout/), not
+# the current directory: a bare 'best.pt' only loaded when the server was
+# started from inside IronScout/, and from anywhere else detection silently
+# stayed off for the whole run.
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'best.pt')
+
 try:
     from ultralytics import YOLO
-    model         = YOLO('best.pt')
+    model         = YOLO(MODEL_PATH)
     YOLO_AVAILABLE = True
     print("[YOLO] best.pt loaded — person detection active.")
 except Exception as e:
     model         = None
     YOLO_AVAILABLE = False
-    print(f"[YOLO] Unavailable: {e}")
+    print(f"[YOLO] Unavailable ({MODEL_PATH}): {e}")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Constants
