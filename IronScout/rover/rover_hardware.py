@@ -2,20 +2,42 @@
 rover_hardware.py — IronScout Hardware Abstraction Layer
 =========================================================
 Handles all physical hardware on the Raspberry Pi:
-  - L298N motor driver  (GPIO PWM)
+  - Hiwonder 4-ch encoder motor driver (I2C 0x34, tracked chassis)
   - HC-SR04 ultrasonic  (obstacle detection)
   - MPU6050 gyroscope   (tilt monitoring via I2C)
   - Pan/tilt servos     (camera aim via PWM)
   - Motor deadman       (auto-stop when motion commands stop arriving)
+  - Pack voltage        (read from the motor driver's own ADC)
 
 All functions degrade gracefully when hardware is unavailable —
 they log a warning and return safe defaults instead of crashing.
+
+MOTOR DRIVER MIGRATION
+----------------------
+The suspension tracked chassis replaced the wheeled rover's L298N, so the
+motor path is now I2C register writes instead of GPIO pin writes. The
+public contract is unchanged on purpose:
+
+    set_motors(lf, rf, lb, rb)   — direction, as before
+    set_speed(left_pct, right_pct) — magnitude 0-100, as before
+    execute_command(cmd, speed, curve) — unchanged
+
+Everything above this layer (the deadman, the obstacle stop, the Wi-Fi
+range lock, rover_network.on_command) calls through those three and did
+not need to change. What differs underneath: the L298N took direction and
+magnitude on separate pins, while the Hiwonder board takes one signed
+value per channel. So both setters now write into shared state and flush
+a combined signed output — each still takes effect on its own, matching
+the old behaviour where either call alone moved the hardware.
 """
 
-import time
+import collections
 import math
 import threading
+import time
+
 import rover_config as cfg
+import rover_motor_driver as motordrv
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Hardware availability flags
@@ -26,7 +48,7 @@ try:
     GPIO_AVAILABLE = True
 except ImportError:
     GPIO_AVAILABLE = False
-    print("[WARN] RPi.GPIO not available — motors and servos disabled.")
+    print("[WARN] RPi.GPIO not available — servos and ultrasonic disabled.")
 
 try:
     import smbus2
@@ -35,21 +57,27 @@ except ImportError:
     I2C_AVAILABLE = False
     print("[WARN] smbus2 not available — MPU6050 tilt disabled.")
 
-# Internal PWM handles — set by setup_gpio(), used by set_speed()
-_pwm_a = None
-_pwm_b = None
+# The motor driver instance, set by setup_motors(). None until then, so
+# every motor call is a no-op on a machine with no board attached.
+_motor_driver = None
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Motor safety state
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # execute_command() is called from several threads (socket handler, sensor
-# thread, watchdog, shutdown). The lock makes each command's 6 pin writes
-# atomic so a STOP can never interleave with a motion command.
-# RLock so the watchdog can hold it while calling execute_command().
+# thread, watchdog, shutdown). The lock makes each command's direction and
+# magnitude writes atomic so a STOP can never interleave with a motion
+# command. RLock so the watchdog can hold it while calling execute_command().
 _motor_lock = threading.RLock()
 
 # Monotonic time of the last accepted motion command. Read by the watchdog.
 _last_motion_ts = 0.0
+
+# Current commanded direction and magnitude, combined into one signed value
+# per side by _apply_motors(). Direction is -1 / 0 / +1 per side; magnitude
+# is the operator's 0-100 speed percentage.
+_motor_direction = (0, 0)      # (left, right)
+_motor_magnitude = (0.0, 0.0)  # (left_pct, right_pct)
 
 MOTION_COMMANDS = frozenset({
     'FORWARD', 'FORWARD_LEFT', 'FORWARD_RIGHT',
@@ -58,32 +86,48 @@ MOTION_COMMANDS = frozenset({
 })
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# GPIO initialisation
+# Initialisation
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+def setup_motors(driver=None):
+    """Open the Hiwonder motor driver over I2C.
+
+    Returns the driver instance, which is usable (as a no-op) even when the
+    board did not answer — callers never have to None-check it.
+
+    Also decides cfg.BATTERY_MONITORED: the board's register 0x00 is the
+    only voltage source on this rover, so battery telemetry is reported
+    exactly when the board is present. A rover running without it shows
+    "not reported" rather than a fabricated 100%.
+
+    driver — inject a pre-built driver (used by the tests). When given, it
+             is adopted as-is and not reconnected.
+    """
+    global _motor_driver
+    _motor_driver = driver if driver is not None else motordrv.open_driver()
+    cfg.BATTERY_MONITORED = bool(getattr(_motor_driver, 'available', False))
+    if not cfg.BATTERY_MONITORED:
+        print("[WARN] No motor driver — battery telemetry will not be sent.")
+    return _motor_driver
+
+
 def setup_gpio():
-    """Initialise all GPIO pins and return (pwm_a, pwm_b, pwm_pan, pwm_tilt).
-    Returns (None, None, None, None) when GPIO is unavailable."""
-    global _pwm_a, _pwm_b
+    """Initialise the remaining GPIO peripherals (ultrasonic + servos).
+
+    Returns (pwm_pan, pwm_tilt), or (None, None) when GPIO is unavailable.
+
+    The motor PWM channels this used to return are gone: the tracked
+    chassis's driver is an I2C device, set up by setup_motors() instead.
+    """
     if not GPIO_AVAILABLE:
-        return None, None, None, None
+        return None, None
 
     GPIO.setmode(GPIO.BCM)
     GPIO.setwarnings(False)
 
-    # Motor direction pins
-    for pin in [cfg.IN1, cfg.IN2, cfg.IN3, cfg.IN4, cfg.ENA, cfg.ENB]:
-        GPIO.setup(pin, GPIO.OUT)
-
     # Ultrasonic pins
     GPIO.setup(cfg.US_TRIG, GPIO.OUT)
     GPIO.setup(cfg.US_ECHO, GPIO.IN)
-
-    # Motor PWM at 1kHz
-    _pwm_a = GPIO.PWM(cfg.ENA, 1000)
-    _pwm_b = GPIO.PWM(cfg.ENB, 1000)
-    _pwm_a.start(0)
-    _pwm_b.start(0)
 
     # Servo PWM at 50Hz
     GPIO.setup(cfg.SERVO_PAN_PIN,  GPIO.OUT)
@@ -94,29 +138,84 @@ def setup_gpio():
     pwm_tilt.start(0)
 
     print("[OK] GPIO initialized.")
-    return _pwm_a, _pwm_b, pwm_pan, pwm_tilt
+    return pwm_pan, pwm_tilt
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Motor control
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-def set_motors(lf, rf, lb=False, rb=False):
-    """Set motor direction pins directly.
-    lf/rf = left-forward / right-forward
-    lb/rb = left-backward / right-backward"""
-    if not GPIO_AVAILABLE:
+def _control_mode():
+    """Active control mode, preferring the driver's own setting."""
+    if _motor_driver is not None:
+        return getattr(_motor_driver, 'control_mode', cfg.MOTOR_CONTROL_MODE)
+    return cfg.MOTOR_CONTROL_MODE
+
+
+def _scale_output(signed_pct):
+    """Map a signed 0-100 percentage to the board's output units.
+
+    The operator's speed percentage is capped at cfg.MOTOR_SPEED_CEILING
+    before scaling, which keeps current inside what the chassis's supplied
+    power cable is comfortable carrying.
+    """
+    ceiling = max(0.0, min(100.0, float(cfg.MOTOR_SPEED_CEILING)))
+    pct = max(-ceiling, min(ceiling, float(signed_pct)))
+    if _control_mode() == 'speed':
+        return pct / 100.0 * cfg.MOTOR_MAX_PULSES
+    return pct
+
+
+def _apply_motors():
+    """Combine direction and magnitude and write them to the board.
+
+    Caller must hold _motor_lock. Raises whatever the driver raises so
+    execute_command() can mark the command FAULT and let the watchdog
+    retry — a silently swallowed STOP would leave the rover driving.
+    """
+    if _motor_driver is None:
         return
-    GPIO.output(cfg.IN1, GPIO.HIGH if lf else GPIO.LOW)
-    GPIO.output(cfg.IN2, GPIO.HIGH if lb else GPIO.LOW)
-    GPIO.output(cfg.IN3, GPIO.HIGH if rf else GPIO.LOW)
-    GPIO.output(cfg.IN4, GPIO.HIGH if rb else GPIO.LOW)
+
+    ldir, rdir = _motor_direction
+    lmag, rmag = _motor_magnitude
+    left, right = ldir * lmag, rdir * rmag
+
+    # Chassis-specific corrections. Each is verified by rover_motor_test.py
+    # on the bench; the old L298N wiring used to absorb these.
+    if cfg.MOTOR_SWAP_SIDES:
+        left, right = right, left
+    if cfg.MOTOR_INVERT_LEFT:
+        left = -left
+    if cfg.MOTOR_INVERT_RIGHT:
+        right = -right
+
+    _motor_driver.set_outputs(_scale_output(left), _scale_output(right))
+
+
+def set_motors(lf, rf, lb=False, rb=False):
+    """Set motor direction. Same contract as the L298N version.
+
+    lf/rf = left-forward / right-forward
+    lb/rb = left-backward / right-backward
+
+    Takes effect immediately at the current magnitude, so a STOP's
+    direction clear stops the rover without waiting for set_speed().
+    """
+    global _motor_direction
+    with _motor_lock:
+        left  = 1 if lf else (-1 if lb else 0)
+        right = 1 if rf else (-1 if rb else 0)
+        _motor_direction = (left, right)
+        _apply_motors()
+
 
 def set_speed(left_pct, right_pct):
-    """Set motor PWM duty cycle. Accepts 0–100 percent."""
-    if not GPIO_AVAILABLE or _pwm_a is None:
-        return
-    _pwm_a.ChangeDutyCycle(max(0, min(100, left_pct)))
-    _pwm_b.ChangeDutyCycle(max(0, min(100, right_pct)))
+    """Set motor magnitude. Accepts 0–100 percent, as before."""
+    global _motor_magnitude
+    with _motor_lock:
+        _motor_magnitude = (max(0.0, min(100.0, float(left_pct))),
+                            max(0.0, min(100.0, float(right_pct))))
+        _apply_motors()
+
 
 def execute_command(cmd, speed=80, curve=1.0):
     """Execute a movement command. Thread-safe.
@@ -125,7 +224,14 @@ def execute_command(cmd, speed=80, curve=1.0):
 
     Any unrecognised command is treated as STOP. Every motion command
     refreshes the deadman timestamp; the watchdog stops the motors if
-    motion is not refreshed within cfg.COMMAND_TIMEOUT."""
+    motion is not refreshed within cfg.COMMAND_TIMEOUT.
+
+    The command-to-direction table below is unchanged from the L298N
+    build, deliberately: this migration swaps the driver, not the control
+    semantics. If a track turns the wrong way on the new chassis, correct
+    it with cfg.MOTOR_INVERT_* / MOTOR_SWAP_SIDES rather than editing
+    these rows, so the mapping stays the one the tests pin.
+    """
     global _last_motion_ts
 
     if cmd not in MOTION_COMMANDS:
@@ -149,12 +255,13 @@ def execute_command(cmd, speed=80, curve=1.0):
             elif cmd == 'RIGHT':           set_motors(False, True,  True, False); set_speed(full, full)
             else:                          set_motors(False, False);              set_speed(0, 0)
         except Exception:
-            # Pins may be half-written. Never record STOP here: the watchdog
-            # treats anything other than STOP as unsafe and keeps retrying.
+            # The I2C write may not have landed. Never record STOP here:
+            # the watchdog treats anything other than STOP as unsafe and
+            # keeps retrying.
             cfg.current_command = 'FAULT'
             raise
 
-        # Record state only once the pins actually match it.
+        # Record state only once the board actually matches it.
         cfg.current_command = cmd
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -164,6 +271,11 @@ def execute_command(cmd, speed=80, curve=1.0):
 # WiFi, the laptop server, or the browser has failed. The socket 'disconnect'
 # event is not enough on its own: Engine.IO can take tens of seconds to
 # declare a dead link.
+#
+# It also covers a failure mode specific to the new driver: an I2C write
+# that does not reach the board leaves the motors running whatever they
+# were last told. A missed STOP is retried every WATCHDOG_INTERVAL until
+# one succeeds.
 
 def motor_watchdog_thread():
     """Stop the motors if the active motion command has not been refreshed
@@ -185,6 +297,102 @@ def motor_watchdog_thread():
         except Exception as e:
             print(f"[SAFETY] Watchdog error (still running): {e}")
         time.sleep(cfg.WATCHDOG_INTERVAL)
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Encoder odometry
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+def read_encoder_counts():
+    """Accumulated encoder pulses as (left, right), or (None, None).
+
+    Raw counts only. Converting these to distance needs
+    cfg.ENCODER_PULSES_PER_REV and cfg.WHEEL_DIAMETER_MM, both of which
+    are unmeasured for these motors — see encoder_distance_mm().
+    """
+    if _motor_driver is None:
+        return None, None
+    counts = _motor_driver.read_encoders()
+    if counts is None:
+        return None, None
+    return counts[cfg.MOTOR_CHANNEL_LEFT], counts[cfg.MOTOR_CHANNEL_RIGHT]
+
+
+def encoder_distance_mm(pulses):
+    """Convert a pulse count to millimetres travelled, or None.
+
+    Returns None until both calibration constants are measured. Returning
+    a confidently wrong distance would be worse than returning nothing —
+    the board's assumed gear ratio for motor type 3 does not match these
+    45:1 motors, so no published figure can be substituted here.
+    """
+    if (cfg.ENCODER_PULSES_PER_REV in (None, 0)
+            or cfg.WHEEL_DIAMETER_MM in (None, 0)
+            or pulses is None):
+        return None
+    revolutions = pulses / float(cfg.ENCODER_PULSES_PER_REV)
+    return revolutions * math.pi * float(cfg.WHEEL_DIAMETER_MM)
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Battery — pack voltage from the motor driver's ADC
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+_battery_samples = collections.deque(maxlen=cfg.BATTERY_SAMPLE_COUNT)
+
+
+def _pack_mv_to_percent(pack_mv):
+    """Interpolate a 3S pack voltage onto the cell discharge curve.
+
+    Accurate to roughly +/-10%. A Li-ion curve is almost flat between 70%
+    and 30%, so voltage cannot resolve the middle of the range finely —
+    coulomb counting would, but that needs a current sensor this rover
+    does not carry. The number is good enough to decide when to drive
+    home, which is the only decision it informs.
+    """
+    cell_mv = pack_mv / float(cfg.BATTERY_CELLS)
+    curve = cfg.BATTERY_CURVE_MV
+
+    if cell_mv >= curve[0][0]:
+        return 100.0
+    if cell_mv <= curve[-1][0]:
+        return 0.0
+
+    for (hi_mv, hi_pct), (lo_mv, lo_pct) in zip(curve, curve[1:]):
+        if lo_mv <= cell_mv <= hi_mv:
+            span = hi_mv - lo_mv
+            if span == 0:
+                return lo_pct
+            ratio = (cell_mv - lo_mv) / float(span)
+            return lo_pct + ratio * (hi_pct - lo_pct)
+    return 0.0
+
+
+def read_battery():
+    """Sample the pack and return (volts, percent), or (None, None).
+
+    Two corrections are applied before the curve lookup:
+
+    Load compensation — the pack sags while the motors draw current, so a
+    raw reading taken mid-turn reads several percent low and the dashboard
+    number jumps every time the operator moves. cfg.BATTERY_LOAD_OFFSET_MV
+    is added back whenever a motion command is active.
+
+    Smoothing — readings are averaged over cfg.BATTERY_SAMPLE_COUNT
+    samples so the percentage moves gradually instead of stepping.
+    """
+    if _motor_driver is None:
+        return None, None
+    raw_mv = _motor_driver.read_battery_mv()
+    if raw_mv is None or raw_mv <= 0:
+        return None, None
+
+    compensated = raw_mv
+    if cfg.current_command in MOTION_COMMANDS:
+        compensated += cfg.BATTERY_LOAD_OFFSET_MV
+
+    _battery_samples.append(compensated)
+    smoothed_mv = sum(_battery_samples) / float(len(_battery_samples))
+
+    return round(raw_mv / 1000.0, 2), round(_pack_mv_to_percent(smoothed_mv), 1)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Ultrasonic sensor — HC-SR04
@@ -226,7 +434,13 @@ def read_ultrasonic():
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 def setup_mpu():
-    """Initialise MPU6050 over I2C. Returns smbus2.SMBus or None."""
+    """Initialise MPU6050 over I2C. Returns smbus2.SMBus or None.
+
+    Shares bus 1 with the motor driver at 0x34. No cross-device lock is
+    needed: each smbus2 call is a single transfer and the kernel's i2c-dev
+    layer holds the adapter lock for its duration, so a motor write cannot
+    land inside a tilt read.
+    """
     if not I2C_AVAILABLE:
         return None
     try:
@@ -254,9 +468,9 @@ def read_tilt(bus):
             triggered a tilt alert at all.
 
     Assumes the standard MPU6050 mounting convention (X forward, Y right,
-    Z up), matching the existing roll formula's convention. If this
-    chassis has it mounted differently, verify on hardware which axis is
-    actually which — the atan2 math itself is standard either way."""
+    Z up), matching the existing roll formula's convention. The tracked
+    chassis moves the IMU to a new plate, so re-check on hardware which
+    axis is actually which — the atan2 math is standard either way."""
     if bus is None:
         return None, None
     try:
@@ -309,8 +523,6 @@ def servo_thread(pwm_pan, pwm_tilt):
 
 def sensor_thread(bus, emit_telemetry_fn):
     """Read ultrasonic, tilt (roll + pitch), and battery sensors in a loop.
-    Battery telemetry is only sent while cfg.BATTERY_MONITORED is True —
-    see the note at that emit call for why.
     Blocks until mission_ready event fires so telemetry always
     carries a valid mission_id.
 
@@ -319,6 +531,8 @@ def sensor_thread(bus, emit_telemetry_fn):
     print("[OK] Sensor thread started — waiting for mission...")
     cfg.mission_ready.wait()
     print(f"[OK] Sensor thread active for mission {cfg.MISSION_ID}.")
+
+    last_battery_read = 0.0
 
     while cfg.running:
         # ── Ultrasonic ────────────────────────────────────────────────────────
@@ -369,14 +583,34 @@ def sensor_thread(bus, emit_telemetry_fn):
             cfg.pitch_logged = False
 
         # ── Battery ───────────────────────────────────────────────────────────
-        # No real battery-sensing hardware is wired up yet (see
-        # cfg.BATTERY_MONITORED). Sending the fixed placeholder value as
-        # if it were live telemetry would show a constant, unchanging
-        # "100%" for an entire mission, misleadingly indistinguishable
-        # from a genuinely healthy battery — so it's simply not sent, and
-        # the dashboard's existing "not yet reported" state is left to
-        # speak for itself instead of showing fabricated data.
-        if cfg.BATTERY_MONITORED:
-            emit_telemetry_fn("Battery", round(cfg.battery_level, 1))
+        # Read from the motor driver's ADC (register 0x00) rather than the
+        # INA219 the old docs called for — the driver board already measures
+        # the rail it runs from, so no extra hardware is needed.
+        #
+        # Rate-limited: the pack discharges over hours, so sampling it at
+        # the sensor loop's 10 Hz would waste I2C bandwidth that the motor
+        # commands share, for no extra resolution.
+        #
+        # Still skipped entirely while BATTERY_MONITORED is False (no
+        # driver board present) — see the note in rover_config: a constant
+        # fabricated reading is worse than an honest blank.
+        if cfg.BATTERY_MONITORED and time.monotonic() - last_battery_read >= cfg.BATTERY_INTERVAL:
+            last_battery_read = time.monotonic()
+            volts, percent = read_battery()
+            if percent is not None:
+                cfg.battery_voltage = volts
+                cfg.battery_level   = percent
+                is_low = percent <= cfg.BATTERY_WARN_PCT
+                if is_low and not cfg.battery_logged:
+                    print(f"[ROVER] LOW BATTERY: {percent:.0f}% ({volts:.2f}V)")
+                    cfg.battery_logged = True
+                elif not is_low:
+                    cfg.battery_logged = False
+                # 'Battery' is a percentage by contract — the server writes
+                # it straight into Rovers.BatteryLevel as a float. Voltage
+                # goes out under its own sensor type so the honest number
+                # is recorded alongside the estimated one.
+                emit_telemetry_fn("Battery", percent, alert=is_low)
+                emit_telemetry_fn("BatteryVoltage", volts, alert=is_low)
 
         time.sleep(cfg.TELE_INTERVAL)

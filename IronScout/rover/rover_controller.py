@@ -6,19 +6,30 @@ This is the ONLY file you need to run on the Raspberry Pi:
   python3 rover_controller.py
 
 Module responsibilities:
-  rover_config.py   — constants, pin map, shared state, threading events
-  rover_hardware.py — motors, ultrasonic, MPU6050, servos, motor deadman
-  rover_camera.py   — picamera2 capture, HUD overlay, MJPEG TCP server
-  rover_network.py  — discovery, WebSocket client, telemetry, link latency
+  rover_config.py       — constants, pin map, shared state, threading events
+  rover_motor_driver.py — Hiwonder 4-ch encoder motor board over I2C
+  rover_hardware.py     — motors, ultrasonic, MPU6050, servos, deadman, battery
+  rover_camera.py       — picamera2 capture, HUD overlay, MJPEG TCP server
+  rover_network.py      — discovery, WebSocket client, telemetry, link latency
 
-WIRING:
-  L298N:  IN1→GPIO17  IN2→GPIO27  IN3→GPIO22  IN4→GPIO23
-          ENA→GPIO18(PWM)         ENB→GPIO24(PWM)
-  HC-SR04: TRIG→GPIO5  ECHO→GPIO6
-  MPU6050: SDA→GPIO2   SCL→GPIO3  (I2C-1)
-  Servo Pan  → GPIO12 (PWM0)
-  Servo Tilt → GPIO13 (PWM1)
+WIRING (suspension tracked chassis):
+  Motor driver (Hiwonder 4-ch encoder module v1.4, I2C 0x34):
+      SCL → GPIO3 (pin 5)   SDA → GPIO2 (pin 3)   GND → pin 6
+      The IIC port's 5V pin is INPUT ONLY — leave it disconnected.
+      Board power: 3-pin port (− + NC) from the 11.1V pack, via the
+      fuse/switch chain. Left track → M1, right track → M2.
+  MPU6050: SDA→GPIO2  SCL→GPIO3  (shares I2C-1 with the motor board)
+  HC-SR04: TRIG→GPIO5 (pin 29)   ECHO→GPIO6 (pin 31)
+  Servo Pan  → GPIO12 (pin 32, signal only — power from the 5V buck)
+  Servo Tilt → GPIO13 (pin 33, signal only — power from the 5V buck)
   Camera     → CSI ribbon
+
+FIRST RUN ON NEW HARDWARE:
+  Before running this, bring the chassis up on the bench:
+      python3 rover_motor_test.py
+  It verifies the board answers on I2C, checks which way each track
+  turns, and measures the encoder constant. Running the full stack
+  first means finding a reversed track while the rover is driving.
 
 INSTALL (on Pi):
   pip install -r requirements-rover.txt --break-system-packages
@@ -54,8 +65,11 @@ def main():
     print("  IronScout Rover Controller")
     print("=" * 50)
 
-    # Initialise GPIO and I2C hardware
-    pwm_a, pwm_b, pwm_pan, pwm_tilt = hw.setup_gpio()
+    # Initialise hardware. Motors first: setup_motors() also decides
+    # whether battery telemetry can be reported, which sensor_thread
+    # checks on its first pass.
+    motors = hw.setup_motors()
+    pwm_pan, pwm_tilt = hw.setup_gpio()
     bus = hw.setup_mpu()
 
     # Start all threads — order matters:
@@ -121,9 +135,17 @@ def main():
     except KeyboardInterrupt:
         print("\n[INFO] Shutting down...")
         cfg.running = False
-        hw.execute_command("STOP", speed=0)
+        # Stop the motors before anything else is torn down. execute_command
+        # is wrapped because an I2C failure here must not skip the driver
+        # close() below, which zeroes the channels as a second attempt.
+        try:
+            hw.execute_command("STOP", speed=0)
+        except Exception as e:
+            print(f"[WARN] STOP failed on shutdown ({e}) — closing driver anyway.")
+        if motors is not None:
+            motors.close()
         if GPIO_AVAILABLE:
-            for pwm in [pwm_a, pwm_b, pwm_pan, pwm_tilt]:
+            for pwm in [pwm_pan, pwm_tilt]:
                 if pwm:
                     pwm.stop()
             GPIO.cleanup()

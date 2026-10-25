@@ -2,10 +2,15 @@
 test_range_limit.py — Automated tests for the IronScout Wi-Fi range limit
 ==========================================================================
 Runs on any machine (no Raspberry Pi needed). Uses the same fake RPi.GPIO
-as test_motor_deadman.py, so the tests check the real motor outputs.
+and fake smbus2 as test_motor_deadman.py, so the tests check the real
+motor outputs the Hiwonder board would receive.
 
 Near the edge of Wi-Fi range (1 of 5 bars, or Wi-Fi quality <= 20%) the
 rover must refuse to drive forward, while reverse and turns still work.
+
+Updated for the tracked chassis: the assertions moved from L298N direction
+pins to signed I2C channel outputs. The range-limit logic itself is
+untouched by the driver migration, which these tests confirm.
 
 Run from the rover/ folder:
     python3 -m unittest test_range_limit -v
@@ -15,9 +20,10 @@ import threading
 import unittest
 from unittest import mock
 
-# Importing the deadman tests installs the fake RPi.GPIO before
-# rover_hardware is imported, and gives us its pin/PWM helpers.
-from test_motor_deadman import is_physically_stopped, direction_pins, EXPECTED_DIRECTION
+# Importing the deadman tests installs the fake RPi.GPIO and smbus2 before
+# rover_hardware is imported, and gives us its output helpers.
+from test_motor_deadman import (is_physically_stopped, motor_outputs,
+                                expected_outputs)
 import rover_config as cfg          # noqa: E402
 import rover_hardware as hw         # noqa: E402
 import rover_network as net         # noqa: E402
@@ -28,6 +34,7 @@ LATENCY_FOR_BARS = {5: 30, 4: 80, 3: 150, 2: 300, 1: 600}
 
 def setUpModule():
     cfg.running = True
+    hw.setup_motors()
     hw.setup_gpio()
 
 
@@ -129,12 +136,12 @@ class RangeLimitCommandTests(unittest.TestCase):
     def test_reverse_and_turns_still_work(self):
         for cmd in ('BACKWARD', 'BACKWARD_LEFT', 'BACKWARD_RIGHT', 'LEFT', 'RIGHT'):
             net.on_command({'command': cmd, 'speed': 80})
-            self.assertEqual(direction_pins(), EXPECTED_DIRECTION[cmd], cmd)
+            self.assertEqual(motor_outputs(), expected_outputs(cmd, 80), cmd)
 
     def test_forward_works_again_once_unlocked(self):
         cfg.network_blocked = False
         net.on_command({'command': 'FORWARD', 'speed': 80})
-        self.assertEqual(direction_pins(), EXPECTED_DIRECTION['FORWARD'])
+        self.assertEqual(motor_outputs(), expected_outputs('FORWARD', 80))
 
 
 if __name__ == '__main__':

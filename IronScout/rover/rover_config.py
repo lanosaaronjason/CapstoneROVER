@@ -3,7 +3,7 @@ rover_config.py — IronScout Rover Configuration
 =================================================
 Single source of truth for:
   - Runtime configuration and thresholds
-  - GPIO pin assignments
+  - GPIO pin assignments and I2C device addresses
   - Shared mutable state accessed across threads
   - Threading synchronization events
 
@@ -111,25 +111,152 @@ DISCOVERY_LISTEN_WINDOW = 1.0   # seconds spent draining replies per cycle
 DISCOVERY_INTERVAL      = 2.0   # seconds between broadcasts
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Motor driver — Hiwonder 4-Channel Encoder Motor Module v1.4 (I2C)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Replaces the L298N GPIO driver used by the previous wheeled chassis. The
+# board sits on the same I2C bus as the MPU6050 (0x68) — each smbus2 call
+# is one kernel-level atomic transfer, so the two devices interleave safely.
+#
+# Board revision note: this project uses v1.4. The reversed SDA/SCL
+# silkscreen is a v1.2 defect and does NOT apply — wire the labels as
+# printed. On v1.4 a healthy PWR LED flickers rather than sitting steady.
+
+MOTOR_I2C_BUS  = 1
+MOTOR_I2C_ADDR = 0x34
+
+# Register map, from Hiwonder's 4-Channel Encoder Motor Driver manual.
+MOTOR_REG_BATTERY           = 0x00  # 2 bytes LE, millivolts
+MOTOR_REG_TYPE              = 0x14  # 1 byte
+MOTOR_REG_ENCODER_POLARITY  = 0x15  # 1 byte, 0 or 1
+MOTOR_REG_FIXED_PWM         = 0x1F  # 4 signed bytes, -100..100 (open loop)
+MOTOR_REG_FIXED_SPEED       = 0x33  # 4 signed bytes, pulses/10ms (closed loop)
+MOTOR_REG_ENCODER_TOTAL     = 0x3C  # 16 bytes, four int32 LE
+
+# Motor type the board uses to interpret its encoder input.
+MOTOR_TYPE_WITHOUT_ENCODER = 0
+MOTOR_TYPE_TT              = 1
+MOTOR_TYPE_N20             = 2
+MOTOR_TYPE_JGB             = 3
+
+# This chassis ships JGB3865-520R45-12V motors (45:1 reduction, 150 rpm).
+# Type 3 is the only JGB option the board offers, but its built-in
+# assumption is a different reduction ratio, so the board's own notion of
+# "pulses per revolution" does not match these motors. That affects nothing
+# in open-loop mode and only affects the speed SCALE in closed-loop mode —
+# it is why ENCODER_PULSES_PER_REV below has to be measured rather than
+# taken from any datasheet.
+MOTOR_TYPE = MOTOR_TYPE_JGB
+
+# 0 or 1. Only used in closed-loop mode. Hiwonder's manual: if the motor
+# runs at full speed or refuses to move in closed loop, flip this.
+MOTOR_ENCODER_POLARITY = 0
+
+# 'pwm'   — open loop, register 0x1F. No speed regulation, but works
+#           regardless of encoder wiring. The safe bring-up default.
+# 'speed' — closed loop, register 0x33. Holds speed under load, but a
+#           wrong MOTOR_ENCODER_POLARITY causes a runaway. Switch to this
+#           only after rover_motor_test.py confirms the encoders count
+#           cleanly in both directions.
+MOTOR_CONTROL_MODE = os.getenv("IRONSCOUT_MOTOR_MODE", "pwm")
+
+# Which board channel each track is plugged into. M1 = 0, M2 = 1.
+MOTOR_CHANNEL_LEFT  = 0
+MOTOR_CHANNEL_RIGHT = 1
+
+# The two motors face opposite directions on a differential chassis, so one
+# side must be driven negative to move the rover forward. Which side that
+# is depends on how the motors were wired — VERIFY with rover_motor_test.py
+# before the first drive and flip whichever is wrong. Getting this wrong
+# makes the rover spin in place instead of driving forward.
+MOTOR_INVERT_LEFT  = False
+MOTOR_INVERT_RIGHT = True
+
+# Swap left and right if the tracks respond to the wrong controls. Also
+# verified by the bench test; the previous chassis's LEFT/RIGHT mapping was
+# compensated in the L298N wiring, which no longer exists.
+MOTOR_SWAP_SIDES = False
+
+# Output ceilings. MOTOR_MAX_PWM is the board's own -100..100 duty range.
+# MOTOR_MAX_PULSES is the closed-loop setpoint ceiling; Hiwonder documents
+# the usable range as roughly +/-50 pulses per 10 ms depending on the motor.
+MOTOR_MAX_PWM    = 100
+MOTOR_MAX_PULSES = 50
+
+# Cap applied to the operator's 0-100 speed before it reaches the board.
+# Holding this below 100 keeps current inside what the thin Hiwonder power
+# cable is comfortable with, and a tracked rover loses very little useful
+# capability at the top of its range. Raise once current draw is measured.
+MOTOR_SPEED_CEILING = 85
+
+# Encoder pulses per wheel revolution. UNMEASURED — the board's assumed
+# ratio for motor type 3 does not match these 45:1 motors, and no Hiwonder
+# document states the figure for JGB3865-520R45. Measure it with
+# rover_motor_test.py (turn a wheel 10 revolutions by hand, read register
+# 0x3C, divide) before anything computes distance or true speed.
+ENCODER_PULSES_PER_REV = None
+WHEEL_DIAMETER_MM      = None   # measure the track drive sprocket
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Battery monitoring — 3S1P Li-ion via the motor driver's ADC
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Register 0x00 on the motor board reports the pack voltage it is running
+# from, so no INA219 or separate ADC is needed. Voltage is a rough fuel
+# gauge, not a precise one: a Li-ion discharge curve is nearly flat across
+# the middle of its range, so the derived percentage is approximate. The
+# percentage is smoothed and load-compensated below to keep it from jumping
+# every time the motors draw current.
+
+BATTERY_CELLS = 3
+
+# Per-cell voltage to state-of-charge, in millivolts. Typical NMC 18650 /
+# 21700 resting curve. Linear interpolation between points.
+BATTERY_CURVE_MV = [
+    (4200, 100.0),
+    (4000,  85.0),
+    (3850,  70.0),
+    (3700,  50.0),
+    (3600,  30.0),
+    (3500,  20.0),
+    (3400,  10.0),
+    (3200,   0.0),
+]
+
+# Rolling window over which readings are averaged. At BATTERY_INTERVAL
+# below this is about a minute of history — long enough to ride out the
+# sag from a pivot turn without lagging a real discharge.
+BATTERY_SAMPLE_COUNT = 12
+BATTERY_INTERVAL     = 5.0    # seconds between ADC reads
+
+# Added back to the measured voltage while the motors are commanded, to
+# compensate for sag under load. Rough: it is the pack's internal
+# resistance times the motor current, neither of which is measured here.
+# Set from observation — park the rover, note the voltage, then drive and
+# note it again; the difference is roughly this value.
+BATTERY_LOAD_OFFSET_MV = 300
+
+# Percentage at or below which the dashboard reading is flagged as an
+# alert. Keep comfortably above the BMS cutoff so there is time to drive
+# the rover home rather than carry it.
+BATTERY_WARN_PCT = 20.0
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # GPIO pin assignments (BCM numbering)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-# L298N motor driver
-IN1, IN2 = 17, 27   # left motor direction
-IN3, IN4 = 22, 23   # right motor direction
-ENA      = 18       # left motor PWM speed
-ENB      = 24       # right motor PWM speed
+# The motor driver no longer uses GPIO — see the I2C section above. These
+# are the remaining directly-wired peripherals.
 
 # HC-SR04 ultrasonic
-US_TRIG = 5
-US_ECHO = 6
+US_TRIG = 5     # physical pin 29
+US_ECHO = 6     # physical pin 31
 
-# MPU6050 I2C address
+# MPU6050 I2C address (shares bus 1 with the motor driver at 0x34)
 MPU_ADDR = 0x68
 
-# Pan/tilt servo PWM pins
-SERVO_PAN_PIN  = 12
-SERVO_TILT_PIN = 13
+# Pan/tilt servo PWM pins. Signal only — servo POWER comes from the 5 V
+# buck converter, not from the Pi's 5 V pins: two stalling servos can pull
+# over an amp and brown the Pi out mid-mission.
+SERVO_PAN_PIN  = 12   # physical pin 32
+SERVO_TILT_PIN = 13   # physical pin 33
 
 # WiFi interface to monitor for signal strength
 WIFI_INTERFACE = os.getenv("WIFI_INTERFACE", "wlan0")
@@ -142,20 +269,28 @@ running          = True    # set to False on shutdown to stop all threads
 current_command  = "STOP"  # last executed movement command
 obstacle_blocked = False   # True while an obstacle is within OBSTACLE_DIST
 network_blocked  = False   # True while the rover is near the edge of Wi-Fi range
-battery_level    = 100.0   # placeholder value — meaningless while BATTERY_MONITORED is False
-# No ADC/voltage-sensing hardware is wired up on this rover yet (see the
-# docs' own note that this needs hardware — INA219 or similar). Rather
-# than silently sending this fixed 100.0 as if it were live telemetry —
-# which would sit on the dashboard looking like a real, unchanging full
-# charge for an entire mission — sensor_thread skips emitting Battery
-# telemetry entirely while this is False. Flip to True once real
-# hardware and a real reading are wired in here.
+
+# Battery state. Both are populated by sensor_thread once the motor driver
+# is reporting. battery_level stays at its placeholder and is not emitted
+# while BATTERY_MONITORED is False — a fixed "100%" sitting on the
+# dashboard for an entire mission is indistinguishable from a genuinely
+# healthy pack, which is worse than showing nothing.
+#
+# BATTERY_MONITORED is now set at runtime by rover_hardware.setup_motors():
+# True when the motor driver answers on I2C (its register 0x00 is the
+# voltage source), False when it does not. It is no longer a hardcoded
+# flag, so a rover running without the driver board still degrades to
+# "not reported" rather than showing fabricated data.
+battery_level     = 100.0   # percent, meaningless until BATTERY_MONITORED
+battery_voltage   = None    # volts, None until first successful read
 BATTERY_MONITORED = False
+
 servo_pan        = 90      # current pan angle (degrees)
 servo_tilt_angle = 90      # current tilt angle (degrees)
 obstacle_logged  = False   # de-bounce flag for obstacle alerts
 roll_logged      = False   # de-bounce flag for roll tilt alerts
 pitch_logged     = False   # de-bounce flag for pitch tilt alerts
+battery_logged   = False   # de-bounce flag for low-battery alerts
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Threading synchronization events
