@@ -124,28 +124,36 @@ def is_physically_stopped():
     return motor_outputs() == (0, 0)
 
 
-# Expected signed board outputs per command, for the DEFAULT chassis
-# configuration asserted in setUpClass below. These bake in
-# MOTOR_INVERT_RIGHT=True — the two motors face opposite ways on a
-# differential chassis, so forward is +left / -right at the board even
-# though both tracks move the same way on the ground.
+# Expected signed board outputs per command, for the rover's calibration
+# asserted in setUpModule below (measured on the rover, Nov 2026). With it,
+# motor_outputs() reads (left track, right track) — the left track is on
+# M2 — and + is forward on both, so these signs are what each track does
+# on the ground.
 #
 # (left_sign, right_sign) — magnitude is the capped speed percentage.
 EXPECTED_SIGNS = {
-    'FORWARD':        ( 1, -1),
-    'FORWARD_LEFT':   ( 1, -1),
-    'FORWARD_RIGHT':  ( 1, -1),
-    'BACKWARD':       (-1,  1),
-    'BACKWARD_LEFT':  (-1,  1),
-    'BACKWARD_RIGHT': (-1,  1),
-    'LEFT':           ( 1,  1),   # tracks counter-rotate
-    'RIGHT':          (-1, -1),
+    'FORWARD':        ( 1,  1),
+    'FORWARD_LEFT':   ( 1,  1),
+    'FORWARD_RIGHT':  ( 1,  1),
+    'BACKWARD':       (-1, -1),
+    'BACKWARD_LEFT':  (-1, -1),
+    'BACKWARD_RIGHT': (-1, -1),
+    'LEFT':           (-1,  1),   # pivot left: left track back, right forward
+    'RIGHT':          ( 1, -1),
     'STOP':           ( 0,  0),
 }
 
 
+def _board_units(pct):
+    """Speed percentage -> the value written to the board in this mode."""
+    if cfg.MOTOR_CONTROL_MODE == 'speed':
+        return pct / 100.0 * cfg.MOTOR_MAX_PULSES
+    return pct
+
+
 def expected_outputs(cmd, speed, curve=1.0):
-    """Board outputs this command should produce at this speed."""
+    """Board outputs this command should produce at this speed. On a
+    diagonal the inner track (the side the rover curves toward) is slower."""
     lsign, rsign = EXPECTED_SIGNS[cmd]
     capped = min(float(speed), float(cfg.MOTOR_SPEED_CEILING))
     inner = min(float(speed) * curve, float(cfg.MOTOR_SPEED_CEILING))
@@ -154,7 +162,7 @@ def expected_outputs(cmd, speed, curve=1.0):
         left_mag = inner
     elif cmd in ('FORWARD_RIGHT', 'BACKWARD_RIGHT'):
         right_mag = inner
-    return (round(lsign * left_mag), round(rsign * right_mag))
+    return (round(lsign * _board_units(left_mag)), round(rsign * _board_units(right_mag)))
 
 
 TIMEOUT = cfg.COMMAND_TIMEOUT
@@ -170,15 +178,14 @@ def setUpModule():
     MotorDeadmanTests, so per-class setup left the battery and encoder
     tests talking to a driver that did not exist yet.
 
-    EXPECTED_SIGNS is written for the default chassis calibration. If that
+    EXPECTED_SIGNS is written for the rover's measured calibration. If that
     changes, the expected board outputs change with it — fail loudly here
     rather than reporting a confusing mismatch on every assertion.
     """
-    assert cfg.MOTOR_CONTROL_MODE == 'pwm', \
-        "these expectations assume open-loop pwm mode"
-    assert not cfg.MOTOR_SWAP_SIDES, "EXPECTED_SIGNS assumes no side swap"
-    assert not cfg.MOTOR_INVERT_LEFT, "EXPECTED_SIGNS assumes left not inverted"
-    assert cfg.MOTOR_INVERT_RIGHT, "EXPECTED_SIGNS assumes right inverted"
+    calibration = (cfg.MOTOR_CHANNEL_LEFT, cfg.MOTOR_CHANNEL_RIGHT, cfg.MOTOR_SWAP_SIDES,
+                   cfg.MOTOR_INVERT_LEFT, cfg.MOTOR_INVERT_RIGHT)
+    assert calibration == (1, 0, True, False, False), \
+        f"EXPECTED_SIGNS assumes the rover's calibration (1, 0, True, False, False), got {calibration}"
 
     cfg.running = True
     hw.setup_motors()
@@ -210,16 +217,19 @@ class MotorDeadmanTests(unittest.TestCase):
             blocks[(cfg.MOTOR_I2C_ADDR, cfg.MOTOR_REG_ENCODER_POLARITY)],
             [cfg.MOTOR_ENCODER_POLARITY])
 
-    def test_open_loop_writes_the_pwm_register(self):
+    def test_commands_write_the_register_for_the_control_mode(self):
+        """'speed' (closed loop, the rover's mode) writes 0x33; 'pwm' 0x1F."""
         hw.execute_command('FORWARD', speed=50)
-        self.assertIn((cfg.MOTOR_I2C_ADDR, cfg.MOTOR_REG_FIXED_PWM),
-                      fake_smbus.last_bus.blocks)
+        register = (cfg.MOTOR_REG_FIXED_SPEED if cfg.MOTOR_CONTROL_MODE == 'speed'
+                    else cfg.MOTOR_REG_FIXED_PWM)
+        self.assertIn((cfg.MOTOR_I2C_ADDR, register), fake_smbus.last_bus.blocks)
 
     def test_unused_channels_stay_at_zero(self):
         """Only two motors are fitted; channels 3 and 4 must never be driven."""
         hw.execute_command('FORWARD', speed=80)
-        block = fake_smbus.last_bus.blocks[(cfg.MOTOR_I2C_ADDR,
-                                            cfg.MOTOR_REG_FIXED_PWM)]
+        register = (cfg.MOTOR_REG_FIXED_SPEED if cfg.MOTOR_CONTROL_MODE == 'speed'
+                    else cfg.MOTOR_REG_FIXED_PWM)
+        block = fake_smbus.last_bus.blocks[(cfg.MOTOR_I2C_ADDR, register)]
         self.assertEqual(len(block), 4)
         used = {cfg.MOTOR_CHANNEL_LEFT, cfg.MOTOR_CHANNEL_RIGHT}
         for i in range(4):
@@ -238,13 +248,33 @@ class MotorDeadmanTests(unittest.TestCase):
             self.assertEqual(motor_outputs(), expected_outputs(cmd, 60), cmd)
 
     def test_tracks_counter_rotate_on_a_pivot_turn(self):
-        """On the ground, LEFT and RIGHT must drive the two tracks in
-        opposite directions. At the board that is the SAME sign on both
-        channels, because the right motor is mounted mirrored."""
+        """LEFT spins the rover left: left track backward, right forward.
+        RIGHT is the mirror image."""
         hw.execute_command('LEFT', speed=50)
         left, right = motor_outputs()
-        self.assertEqual(left, right)
-        self.assertNotEqual(left, 0)
+        self.assertLess(left, 0)
+        self.assertGreater(right, 0)
+        self.assertEqual(-left, right)
+        hw.execute_command('RIGHT', speed=50)
+        left, right = motor_outputs()
+        self.assertGreater(left, 0)
+        self.assertLess(right, 0)
+
+    def test_diagonals_curve_toward_the_side_pushed(self):
+        """Forward-left slows the LEFT track, so the rover curves left
+        (it used to slow the right track and curve right). Same rule
+        reversing, and mirrored for the right-hand diagonals."""
+        for cmd, slower in (('FORWARD_LEFT', 'left'), ('FORWARD_RIGHT', 'right'),
+                            ('BACKWARD_LEFT', 'left'), ('BACKWARD_RIGHT', 'right')):
+            hw.execute_command(cmd, speed=100, curve=0.4)
+            left, right = motor_outputs()
+            forward = cmd.startswith('FORWARD')
+            self.assertEqual(left > 0, forward, cmd)      # both tracks the same way
+            self.assertEqual(right > 0, forward, cmd)
+            if slower == 'left':
+                self.assertLess(abs(left), abs(right), cmd)
+            else:
+                self.assertLess(abs(right), abs(left), cmd)
 
     def test_speed_ceiling_is_enforced(self):
         """A full-throttle command must not exceed the configured cap."""

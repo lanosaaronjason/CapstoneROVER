@@ -84,6 +84,12 @@ def main():
             daemon=True
         ),
         threading.Thread(
+            target=hw.motor_reconnect_thread,
+            args=(net.emit_telemetry,),
+            name="motor_reconnect",
+            daemon=True
+        ),
+        threading.Thread(
             target=net.discovery_thread,
             name="discovery",
             daemon=True

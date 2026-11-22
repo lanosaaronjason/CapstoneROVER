@@ -157,11 +157,11 @@ MOTOR_ENCODER_POLARITY = 0
 #           wrong MOTOR_ENCODER_POLARITY causes a runaway. Switch to this
 #           only after rover_motor_test.py confirms the encoders count
 #           cleanly in both directions.
-MOTOR_CONTROL_MODE = os.getenv("IRONSCOUT_MOTOR_MODE", "pwm")
+MOTOR_CONTROL_MODE = 'speed'
 
 # Which board channel each track is plugged into. M1 = 0, M2 = 1.
-MOTOR_CHANNEL_LEFT  = 0
-MOTOR_CHANNEL_RIGHT = 1
+MOTOR_CHANNEL_LEFT  = 1
+MOTOR_CHANNEL_RIGHT = 0
 
 # The two motors face opposite directions on a differential chassis, so one
 # side must be driven negative to move the rover forward. Which side that
@@ -169,12 +169,12 @@ MOTOR_CHANNEL_RIGHT = 1
 # before the first drive and flip whichever is wrong. Getting this wrong
 # makes the rover spin in place instead of driving forward.
 MOTOR_INVERT_LEFT  = False
-MOTOR_INVERT_RIGHT = True
+MOTOR_INVERT_RIGHT = False
 
 # Swap left and right if the tracks respond to the wrong controls. Also
 # verified by the bench test; the previous chassis's LEFT/RIGHT mapping was
 # compensated in the L298N wiring, which no longer exists.
-MOTOR_SWAP_SIDES = False
+MOTOR_SWAP_SIDES = True
 
 # Output ceilings. MOTOR_MAX_PWM is the board's own -100..100 duty range.
 # MOTOR_MAX_PULSES is the closed-loop setpoint ceiling; Hiwonder documents
@@ -257,6 +257,23 @@ MPU_ADDR = 0x68
 # over an amp and brown the Pi out mid-mission.
 SERVO_PAN_PIN  = 12   # physical pin 32
 SERVO_TILT_PIN = 13   # physical pin 33
+
+# Servo pulse width at 0° and 180° (µs). If a servo buzzes at its far
+# ends it is pushing on its end stop: narrow this (e.g. 600–2400).
+SERVO_MIN_US = 500
+SERVO_MAX_US = 2500
+
+# How fast the camera may turn (degrees per second). servo_thread eases
+# toward the target at this rate instead of jumping 1.5° per joystick
+# step. Kept a little above the joystick's own rate (1.5° per 80 ms =
+# ~19°/s) so the camera keeps up without lagging behind the stick.
+SERVO_SPEED_DPS = 25
+
+# Software-PWM fallback only (hardware PWM not enabled): cut the signal once
+# the camera has been still this long. RPi.GPIO pulses wobble, so a held
+# signal makes the servo twitch in place — but cutting it after every
+# step, as the old code did, made it stutter while moving.
+SERVO_RELEASE_S = 0.5
 
 # WiFi interface to monitor for signal strength
 WIFI_INTERFACE = os.getenv("WIFI_INTERFACE", "wlan0")

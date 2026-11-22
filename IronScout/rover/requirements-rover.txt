@@ -19,6 +19,11 @@
 # to RPi.GPIO on some Pi OS images. If either import already works,
 # skip that line here rather than let pip fight the system package
 # manager.
+#
+# The camera servos use the Pi's hardware PWM (no jitter). No package is
+# needed — add this line to /boot/firmware/config.txt and reboot:
+#   dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4
+# Without it the rover still runs, falling back to RPi.GPIO software PWM.
 
 RPi.GPIO==0.7.1
 smbus2==0.4.3

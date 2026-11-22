@@ -33,6 +33,7 @@ the old behaviour where either call alone moved the hardware.
 
 import collections
 import math
+import os
 import threading
 import time
 
@@ -129,16 +130,10 @@ def setup_gpio():
     GPIO.setup(cfg.US_TRIG, GPIO.OUT)
     GPIO.setup(cfg.US_ECHO, GPIO.IN)
 
-    # Servo PWM at 50Hz
-    GPIO.setup(cfg.SERVO_PAN_PIN,  GPIO.OUT)
-    GPIO.setup(cfg.SERVO_TILT_PIN, GPIO.OUT)
-    pwm_pan  = GPIO.PWM(cfg.SERVO_PAN_PIN,  50)
-    pwm_tilt = GPIO.PWM(cfg.SERVO_TILT_PIN, 50)
-    pwm_pan.start(0)
-    pwm_tilt.start(0)
+    pan, tilt = _open_servos()
 
     print("[OK] GPIO initialized.")
-    return pwm_pan, pwm_tilt
+    return pan, tilt
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Motor control
@@ -231,6 +226,13 @@ def execute_command(cmd, speed=80, curve=1.0):
     semantics. If a track turns the wrong way on the new chassis, correct
     it with cfg.MOTOR_INVERT_* / MOTOR_SWAP_SIDES rather than editing
     these rows, so the mapping stays the one the tests pin.
+
+    One exception: the four diagonal rows give their `slow` side to the
+    second set_speed() argument. With this rover's calibration (rover_config:
+    channels 1/0 and MOTOR_SWAP_SIDES) the first argument reaches the
+    physical RIGHT track — the pivot rows already work that way — so the
+    diagonals used to slow the wrong track: FORWARD_LEFT curved right.
+    No config change could fix that without also reversing the pivots.
     """
     global _last_motion_ts
 
@@ -246,11 +248,11 @@ def execute_command(cmd, speed=80, curve=1.0):
 
         try:
             if   cmd == 'FORWARD':         set_motors(True,  True);              set_speed(full, full)
-            elif cmd == 'FORWARD_LEFT':    set_motors(True,  True);              set_speed(slow, full)
-            elif cmd == 'FORWARD_RIGHT':   set_motors(True,  True);              set_speed(full, slow)
+            elif cmd == 'FORWARD_LEFT':    set_motors(True,  True);              set_speed(full, slow)
+            elif cmd == 'FORWARD_RIGHT':   set_motors(True,  True);              set_speed(slow, full)
             elif cmd == 'BACKWARD':        set_motors(False, False, True, True); set_speed(full, full)
-            elif cmd == 'BACKWARD_LEFT':   set_motors(False, False, True, True); set_speed(slow, full)
-            elif cmd == 'BACKWARD_RIGHT':  set_motors(False, False, True, True); set_speed(full, slow)
+            elif cmd == 'BACKWARD_LEFT':   set_motors(False, False, True, True); set_speed(full, slow)
+            elif cmd == 'BACKWARD_RIGHT':  set_motors(False, False, True, True); set_speed(slow, full)
             elif cmd == 'LEFT':            set_motors(True,  False, False, True); set_speed(full, full)
             elif cmd == 'RIGHT':           set_motors(False, True,  True, False); set_speed(full, full)
             else:                          set_motors(False, False);              set_speed(0, 0)
@@ -297,6 +299,39 @@ def motor_watchdog_thread():
         except Exception as e:
             print(f"[SAFETY] Watchdog error (still running): {e}")
         time.sleep(cfg.WATCHDOG_INTERVAL)
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Motor board retry
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# A board that did not answer at boot (pack switched on after the Pi, a
+# loose I2C lead) used to stay disabled until the program was restarted:
+# every motor command became a silent no-op and the operator's screen
+# showed nothing wrong.
+
+MOTOR_RETRY_S = 10.0
+
+
+def motor_reconnect_thread(emit_telemetry_fn):
+    """Keep trying to open the motor board until it answers, then exit.
+
+    While it is missing, 'MotorDriver' = 0 is sent with every attempt so
+    the Monitor page can say why the rover will not move; 1 once it is
+    back. connect() zeroes every channel on success, so the motors start
+    stopped — the deadman and the command path are unchanged."""
+    driver = _motor_driver
+    if (driver is None or getattr(driver, 'available', False)
+            or not motordrv.SMBUS_AVAILABLE):
+        return
+    while cfg.running:
+        time.sleep(MOTOR_RETRY_S)
+        try:
+            if driver.connect():
+                cfg.BATTERY_MONITORED = True
+                emit_telemetry_fn("MotorDriver", 1)
+                return
+            emit_telemetry_fn("MotorDriver", 0)
+        except Exception as e:
+            print(f"[WARN] Motor driver retry error: {e}")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Encoder odometry
@@ -493,35 +528,206 @@ def read_tilt(bus):
 # Servos — pan/tilt camera mount
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-def _angle_to_duty(angle):
-    """Convert servo angle (0–180°) to PWM duty cycle (2.5–12.5%)."""
-    return 2.5 + (angle / 180.0) * 10.0
+# Why the camera used to jitter on missions: RPi.GPIO software PWM times
+# its pulses from a Python thread, so they wobble whenever the Pi is busy
+# (camera, motors, Wi-Fi), and set_servo() cut the signal 0.1 s after every
+# 1.5° joystick step — the servo started and stopped ~10 times a second and
+# went loose in between. Now the Pi's hardware PWM (pulses generated by the
+# chip itself, steady under any load) drives the servos with the signal held
+# on, and servo_thread eases toward the target. RPi.GPIO remains only as a
+# fallback when hardware PWM is not enabled.
+#
+# Not pigpio: it is not packaged on current Raspberry Pi OS and never
+# supported the Pi 5. The kernel's PWM driver needs no extra package, only
+# this line in /boot/firmware/config.txt (then reboot):
+#     dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4
 
-def set_servo(pwm, angle):
-    """Move servo to angle and disable PWM to prevent jitter."""
-    if not GPIO_AVAILABLE or pwm is None:
-        return
-    pwm.ChangeDutyCycle(_angle_to_duty(max(0, min(180, angle))))
-    time.sleep(0.1)
-    pwm.ChangeDutyCycle(0)
+SERVO_TICK = 0.02   # 50 Hz — one update per servo frame
+SERVO_PERIOD_NS = 20_000_000
 
-def servo_thread(pwm_pan, pwm_tilt):
-    """Move servos only when angle changes to avoid unnecessary PWM pulses."""
-    last_pan, last_tilt = 90, 90
+PWM_SYSFS = '/sys/class/pwm'
+# GPIO12/13 are channels 0/1 of the first PWM controller on every Pi from
+# the 3 to the 5. Matched by controller name, not chip number: the number
+# moves between models and kernels (Pi 5 was pwmchip2, now pwmchip0), and
+# the Pi 5's fan has its own PWM controller (1f0009c000) that must not be
+# grabbed by mistake.
+_PWM_CHANNEL = {12: 0, 13: 1}
+_PWM_CONTROLLERS = ('1f00098000.pwm',   # Pi 5 (RP1 PWM0)
+                    '20c000.pwm')       # Pi 3 / Pi 4 (PWM0)
+
+def _angle_to_us(angle):
+    """Convert servo angle (0–180°) to pulse width in µs."""
+    return cfg.SERVO_MIN_US + (cfg.SERVO_MAX_US - cfg.SERVO_MIN_US) * angle / 180.0
+
+
+def _sysfs_write(path, value, retry_s=0.0):
+    """Write one sysfs value. retry_s covers the moment just after export,
+    when the new channel's files exist but udev has not yet given the gpio
+    group write access to them."""
+    deadline = time.monotonic() + retry_s
+    while True:
+        try:
+            with open(path, 'w') as f:
+                f.write(str(value))
+            return
+        except (PermissionError, FileNotFoundError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _find_pwm_chip():
+    """Return the sysfs path of the PWM chip that drives GPIO12/13."""
+    fix = ("hardware PWM not enabled — add "
+           "'dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4' to "
+           "/boot/firmware/config.txt and reboot")
+    try:
+        names = sorted(os.listdir(PWM_SYSFS))
+    except OSError:
+        raise RuntimeError(fix)
+    for name in names:
+        path = os.path.join(PWM_SYSFS, name)
+        if any(c in os.path.realpath(path) for c in _PWM_CONTROLLERS):
+            return path
+    raise RuntimeError(fix)
+
+
+class _HardwarePwmServo:
+    """Pulses generated by the Pi's PWM hardware: steady however busy the
+    Pi is, so the signal stays on and the servo holds its position firmly."""
+    holds = True
+
+    def __init__(self, chip, pin):
+        channel = _PWM_CHANNEL[pin]
+        self.dir = os.path.join(chip, f'pwm{channel}')
+        if not os.path.isdir(self.dir):
+            _sysfs_write(os.path.join(chip, 'export'), channel)
+        # duty_cycle first: the kernel rejects a period shorter than the
+        # current duty, which a channel left over from a previous run may have.
+        _sysfs_write(self._file('duty_cycle'), 0, retry_s=2.0)
+        _sysfs_write(self._file('period'), SERVO_PERIOD_NS)
+        _sysfs_write(self._file('enable'), 1)
+
+    def _file(self, name):
+        return os.path.join(self.dir, name)
+
+    def write(self, angle):
+        _sysfs_write(self._file('duty_cycle'), int(round(_angle_to_us(angle) * 1000)))
+
+    def release(self):
+        _sysfs_write(self._file('duty_cycle'), 0)
+
+    def stop(self):
+        self.release()
+        _sysfs_write(self._file('enable'), 0)
+
+
+class _SoftServo:
+    """RPi.GPIO software PWM fallback. Pulses wobble under load, so
+    servo_thread releases it once the camera is still (holds = False)."""
+    holds = False
+
+    def __init__(self, pin):
+        GPIO.setup(pin, GPIO.OUT)
+        self.pwm = GPIO.PWM(pin, 50)
+        self.pwm.start(0)
+
+    def write(self, angle):
+        self.pwm.ChangeDutyCycle(_angle_to_us(angle) / 20000.0 * 100.0)  # 20 ms frame
+
+    def release(self):
+        self.pwm.ChangeDutyCycle(0)
+
+    def stop(self):
+        self.pwm.stop()
+
+
+def _open_servos():
+    """Return (pan, tilt) servos: hardware PWM if enabled, otherwise
+    RPi.GPIO software PWM.
+
+    In hardware mode the servo pins are never passed to GPIO.setup():
+    that would switch them from PWM back to plain outputs until reboot."""
+    try:
+        chip = _find_pwm_chip()
+        servos = (_HardwarePwmServo(chip, cfg.SERVO_PAN_PIN),
+                  _HardwarePwmServo(chip, cfg.SERVO_TILT_PIN))
+        print("[OK] Servos on hardware PWM (smooth).")
+        return servos
+    except Exception as e:
+        print(f"[WARN] Servos on software PWM, expect jitter: {e}")
+    return _SoftServo(cfg.SERVO_PAN_PIN), _SoftServo(cfg.SERVO_TILT_PIN)
+
+
+class _ServoAxis:
+    """One servo's eased output. update() is called every SERVO_TICK."""
+
+    def __init__(self, servo):
+        self.servo = servo
+        self.pos = None          # last angle written; None = unknown (boot)
+        self.moved_at = 0.0
+        self.released = True
+
+    def update(self, target, max_step, now):
+        if self.servo is None:
+            return
+        target = max(0.0, min(180.0, float(target)))
+        if self.pos is None or abs(target - self.pos) <= max_step:
+            # Land exactly on the target: stepping by float increments
+            # could leave a tiny remainder that keeps "moving" forever,
+            # and the software fallback would then never release.
+            new = target
+        else:
+            new = self.pos + (max_step if target > self.pos else -max_step)
+
+        if new != self.pos:
+            self.servo.write(new)
+            self.pos = new
+            self.moved_at = now
+            self.released = False
+        elif (not self.servo.holds and not self.released
+              and now - self.moved_at >= cfg.SERVO_RELEASE_S):
+            self.servo.release()
+            self.released = True
+
+
+def servo_thread(pan, tilt):
+    """Ease pan and tilt toward cfg.servo_pan / cfg.servo_tilt_angle.
+
+    Both axes update every tick, so neither waits on the other (the old
+    loop slept 0.1 s per servo move, holding tilt up behind pan)."""
+    max_step = cfg.SERVO_SPEED_DPS * SERVO_TICK
+    pan_axis, tilt_axis = _ServoAxis(pan), _ServoAxis(tilt)
     while cfg.running:
-        if cfg.servo_pan != last_pan:
-            set_servo(pwm_pan, cfg.servo_pan)
-            last_pan = cfg.servo_pan
-        if cfg.servo_tilt_angle != last_tilt:
-            set_servo(pwm_tilt, cfg.servo_tilt_angle)
-            last_tilt = cfg.servo_tilt_angle
-        time.sleep(0.02)
+        now = time.monotonic()
+        pan_axis.update(cfg.servo_pan, max_step, now)
+        tilt_axis.update(cfg.servo_tilt_angle, max_step, now)
+        time.sleep(SERVO_TICK)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Sensor thread — reads all sensors and emits telemetry
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 def sensor_thread(bus, emit_telemetry_fn):
+    """Run the sensor loop, and restart it if it raises.
+
+    A failed I2C STOP (execute_command re-raises it) used to end this
+    thread for good: cfg.obstacle_blocked kept its last value — forward
+    stayed locked until the Pi was restarted — and telemetry stopped.
+    The STOP itself is not lost: execute_command has already marked the
+    command FAULT, so the motor watchdog keeps retrying it."""
+    while True:
+        try:
+            _sensor_loop(bus, emit_telemetry_fn)
+            return
+        except Exception as e:
+            if not cfg.running:
+                return
+            print(f"[SAFETY] Sensor thread error (restarting): {e}")
+            time.sleep(0.5)
+
+
+def _sensor_loop(bus, emit_telemetry_fn):
     """Read ultrasonic, tilt (roll + pitch), and battery sensors in a loop.
     Blocks until mission_ready event fires so telemetry always
     carries a valid mission_id.

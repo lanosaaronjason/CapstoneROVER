@@ -35,9 +35,11 @@
     </div>
 
     <div class="video-container">
-      <img id="liveStream" src="/annotated_feed"
+      <!-- No src here: the stream script below attaches the feed to
+           whichever layout is visible (see "Video stream"). -->
+      <img id="liveStream"
            style="width:100%;height:100%;object-fit:contain;display:block;"
-           onerror="this.style.display='none';document.getElementById('streamError').style.display='flex';"/>
+           onerror="if(this.getAttribute('src')){this.style.display='none';document.getElementById('streamError').style.display='flex';}"/>
       <div id="streamError"
            style="display:none;flex-direction:column;align-items:center;
                   justify-content:center;gap:12px;color:#4a5568;
@@ -48,7 +50,7 @@
           <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
         </svg>
         <p style="font-size:13px;">Stream offline</p>
-        <button onclick="document.getElementById('liveStream').src='/annotated_feed?t='+Date.now();this.parentElement.style.display='none';document.getElementById('liveStream').style.display='block';"
+        <button onclick="reloadStream()"
                 style="padding:6px 14px;background:#ff4500;color:#fff;border:none;border-radius:5px;cursor:pointer;font-size:12px;">
           Retry Stream
         </button>
@@ -208,13 +210,13 @@
 
 </div>
 
-<!-- ── Mobile Fullscreen Overlay (landscape only) ── -->
+<!-- ── Mobile layout (landscape only) ──
+     Three columns: info + move stick | video | detections + camera stick.
+     The side panels used to float on top of a cropped full-screen video and
+     covered part of the picture; now the video sits whole in the middle. -->
 <div class="mobile-monitor" id="mobileMonitor">
 
-  <!-- Fullscreen video -->
-  <img id="mobileStream" src="/annotated_feed"
-       style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;"/>
-
+ <div class="mob-side">
   <!-- Top left: Mission + Sensors -->
   <div class="mobile-overlay mobile-top-left">
     <div class="mob-stat">
@@ -241,39 +243,15 @@
       <span class="mob-label">📶 Net</span>
       <span class="mob-value" id="mobNetwork">—</span>
     </div>
-    <div class="mob-stat">
+    <div class="mob-stat mob-stat-wide">
       <span class="mob-label">🛰 Rover</span>
       <span class="mob-value" id="mobRover">…</span>
     </div>
   </div>
 
-  <!-- Top right: Detection + Alerts -->
-  <div class="mobile-overlay mobile-top-right">
-    <div class="mob-label" style="margin-bottom:4px;">Detections</div>
-    <div id="mobDetectionLog" style="font-size:10px;color:#22c55e;max-height:60px;overflow:hidden;">—</div>
-    <div class="mob-label" style="margin-top:6px;margin-bottom:4px;">Alerts</div>
-    <div id="mobAlertFeed" style="font-size:10px;color:#ef4444;max-height:40px;overflow:hidden;">—</div>
-  </div>
-
-  <!-- Top center: End mission button -->
-  <div style="position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:10;display:flex;gap:6px;align-items:center;">
-    <button class="btn-sm btn-outline control-btn-mob" id="mobControlBtn" onclick="toggleControl()"
-            style="font-size:11px;padding:4px 10px;">Take control</button>
-    <button class="btn-sm btn-danger" onclick="endMissionNow()" style="font-size:11px;padding:4px 10px;">End Mission</button>
-  </div>
-
-  <!-- Detection banner -->
-  <div id="mobDetectionBanner"
-       style="position:absolute;top:40px;left:50%;transform:translateX(-50%);
-              background:rgba(0,0,0,0.75);color:#fff;padding:6px 14px;
-              border-radius:5px;font-size:13px;display:none;z-index:11;
-              align-items:center;gap:8px;">
-    <span id="mobDetectionText">Object detected</span>
-  </div>
-
   <!-- Bottom left: Movement joystick -->
   <div class="mobile-overlay mobile-bottom-left">
-    <div style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Move</div>
+    <div class="mob-stick-title" style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Move</div>
     <div id="mobJoystickBase"
          style="width:110px;height:110px;border-radius:50%;
                 background:rgba(0,0,0,0.35);border:2px solid rgba(255,69,0,0.6);
@@ -291,15 +269,52 @@
     </div>
     <div id="mobJoyLabel" style="font-size:9px;color:rgba(255,255,255,0.5);font-family:monospace;text-align:center;margin-top:4px;">STOP</div>
   </div>
+ </div>
+
+ <!-- Centre: the whole video frame, never cropped -->
+ <div class="mob-video">
+  <img id="mobileStream"
+       style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:0;"/>
+
+  <!-- Top center: End mission button -->
+  <div style="position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:10;display:flex;gap:6px;align-items:center;">
+    <button class="btn-sm btn-outline control-btn-mob" id="mobControlBtn" onclick="toggleControl()"
+            style="font-size:11px;padding:4px 10px;white-space:nowrap;">Take control</button>
+    <button class="btn-sm btn-danger" onclick="endMissionNow()" style="font-size:11px;padding:4px 10px;white-space:nowrap;">End Mission</button>
+  </div>
+
+  <!-- Detection banner -->
+  <div id="mobDetectionBanner"
+       style="position:absolute;top:40px;left:50%;transform:translateX(-50%);
+              background:rgba(0,0,0,0.75);color:#fff;padding:6px 14px;
+              border-radius:5px;font-size:13px;display:none;z-index:11;
+              align-items:center;gap:8px;">
+    <span id="mobDetectionText">Object detected</span>
+  </div>
 
   <!-- Bottom centre: emergency stop, between the thumbs -->
   <div style="position:absolute;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;">
     <button type="button" class="estop-btn estop-btn-mob" onclick="emergencyStop()">STOP</button>
   </div>
+ </div>
+
+ <div class="mob-side">
+  <!-- Top right: Detection + Alerts -->
+  <div class="mobile-overlay mobile-top-right">
+    <!-- The browser's address bar takes about a quarter of a phone's height
+         in landscape; full screen gives that back to the video. Hidden where
+         the browser cannot do it (iPhone Safari). -->
+    <button type="button" class="btn-sm btn-outline mob-fullscreen-btn" id="mobFullscreenBtn"
+            onclick="toggleFullscreen()">Full screen</button>
+    <div class="mob-label" style="margin-bottom:4px;">Detections</div>
+    <div id="mobDetectionLog" class="mob-log" style="font-size:10px;color:#22c55e;">—</div>
+    <div class="mob-label" style="margin-top:6px;margin-bottom:4px;">Alerts</div>
+    <div id="mobAlertFeed" class="mob-log" style="font-size:10px;color:#ef4444;">—</div>
+  </div>
 
   <!-- Bottom right: Camera joystick -->
   <div class="mobile-overlay mobile-bottom-right">
-    <div style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Camera</div>
+    <div class="mob-stick-title" style="font-size:9px;color:rgba(255,255,255,0.6);text-align:center;margin-bottom:4px;text-transform:uppercase;">Camera</div>
     <div id="mobCamJoystickBase"
          style="width:110px;height:110px;border-radius:50%;
                 background:rgba(0,0,0,0.35);border:2px solid rgba(59,130,246,0.6);
@@ -317,6 +332,7 @@
     </div>
     <div id="mobCamLabel" style="font-size:9px;color:rgba(255,255,255,0.5);font-family:monospace;text-align:center;margin-top:4px;">CENTER</div>
   </div>
+ </div>
 
 </div>
 {% endblock %}
@@ -564,6 +580,8 @@ socket.on('network_status', (d) => {
   updateNetworkUi(bars, label, severity, qualityPct, signalDbm, !!d.forward_blocked);
 });
 
+let motorBoardDown = false;
+
 socket.on('sensor_update', (d) => {
   if(d.mission_id != MISSION_ID) return;
   const val = parseFloat(d.value) || 0;
@@ -590,17 +608,27 @@ socket.on('sensor_update', (d) => {
     document.getElementById('batteryBar').style.width = val + '%';
     document.getElementById('mobBattery').textContent = val.toFixed(1) + '%';
   }
+  // Sent every 10 s while the rover's motor board is not answering (0),
+  // and once when it comes back (1). Logged on change only.
+  if(d.sensor_type === 'MotorDriver'){
+    if(val === 0 && !motorBoardDown) addAlert('⚠ Motor board not responding — rover cannot move');
+    if(val !== 0 && motorBoardDown)  addAlert('Motor board back online');
+    motorBoardDown = val === 0;
+  }
 });
+
+// Colour per detection category (server/part_grouping.py): a person,
+// a single body part seen on its own, or an animal.
+const DETECTION_COLORS = { person:'#22c55e', part:'#eab308', animal:'#f97316' };
+function detectionColor(category){ return DETECTION_COLORS[category] || '#3b82f6'; }
+function detectionName(label){
+  const s = String(label || 'object');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 socket.on('detection_update', (d) => {
   if(d.mission_id != MISSION_ID) return;
-  // Person is the only detection category this system currently
-  // produces (YOLO is filtered to a single class in yolo.py) — the
-  // 'crack'-branching that used to be here for a structural-hazard
-  // category was dead code with nothing ever producing it. If hazard
-  // detection is added later with a real model, reintroduce a category
-  // switch here informed by whatever categories that model actually emits.
-  const color = '#22c55e';
+  const color = detectionColor(d.category);
 
   const log   = document.getElementById('detectionLog');
   const muted = log.querySelector('.muted');
@@ -613,8 +641,8 @@ socket.on('detection_update', (d) => {
     `<span class="conf">${(d.confidence*100).toFixed(1)}%</span>`;
   log.prepend(entry);
 
-  document.getElementById('mobDetectionLog').textContent =
-    `${d.timestamp.slice(11,19)} ${d.detected_object} ${(d.confidence*100).toFixed(1)}%`;
+  mobLogPush('mobDetectionLog',
+    `${d.timestamp.slice(11,19)} ${d.detected_object} ${(d.confidence*100).toFixed(1)}%`, 3);
 
   [document.getElementById('detectionBanner'), document.getElementById('mobDetectionBanner')].forEach(b => {
     if(!b) return;
@@ -623,9 +651,9 @@ socket.on('detection_update', (d) => {
     setTimeout(() => { b.style.display = 'none'; }, 3000);
   });
   document.getElementById('detectionText').textContent =
-    `Person detected — ${(d.confidence*100).toFixed(1)}%`;
+    `${detectionName(d.detected_object)} detected — ${(d.confidence*100).toFixed(1)}%`;
   document.getElementById('mobDetectionText').textContent =
-    `Person ${(d.confidence*100).toFixed(1)}%`;
+    `${detectionName(d.detected_object)} ${(d.confidence*100).toFixed(1)}%`;
 
   playBeep();
 });
@@ -639,7 +667,17 @@ function addAlert(msg){
   el.className = 'log-entry alert-entry';
   el.innerHTML = `<span class="mono">${t}</span> ${msg}`;
   feed.prepend(el);
-  document.getElementById('mobAlertFeed').textContent = `${t} ${msg}`;
+  mobLogPush('mobAlertFeed', `${t} ${msg}`, 2);
+}
+
+// Phone side panel: newest line on top, capped so it never outgrows the panel.
+function mobLogPush(id, text, max){
+  const box = document.getElementById(id);
+  if(!box.firstElementChild) box.textContent = '';   // drop the "—" placeholder
+  const row = document.createElement('div');
+  row.textContent = text;
+  box.prepend(row);
+  while(box.children.length > max) box.lastElementChild.remove();
 }
 
 // ── Joystick factory ──────────────────────────────────────────────────────────
@@ -865,13 +903,36 @@ function sendKeyMove(){
   }
 }
 
+// The rover moves the camera one small step per command, so a held arrow key
+// must repeat like the camera joystick does. It used to send once per press:
+// holding the key moved the camera 1.5° and stopped.
+let camKeyHeld     = null;
+let camKeyInterval = null;
+
+function startCamKey(code){
+  clearInterval(camKeyInterval);
+  camKeyHeld = code;
+  sendCam(camKeyMap[code]);
+  camKeyInterval = setInterval(() => sendCam(camKeyMap[code]), CMD_HEARTBEAT_MS);
+}
+
+function stopCamKey(){
+  clearInterval(camKeyInterval);
+  camKeyInterval = null;
+  camKeyHeld = null;
+  sendCam('STOP_CMD');
+}
+
 document.addEventListener('keydown', e => {
   if(heldKeys.hasOwnProperty(e.code) && !e.repeat){ heldKeys[e.code]=true; sendKeyMove(); }
-  if(camKeyMap[e.code] && !e.repeat) sendCam(camKeyMap[e.code]);
+  if(camKeyMap[e.code]){
+    e.preventDefault();          // arrows would otherwise scroll the page
+    if(!e.repeat) startCamKey(e.code);
+  }
 });
 document.addEventListener('keyup', e => {
   if(heldKeys.hasOwnProperty(e.code)){ heldKeys[e.code]=false; sendKeyMove(); }
-  if(camKeyMap[e.code]) sendCam('STOP_CMD');
+  if(camKeyMap[e.code] && e.code === camKeyHeld) stopCamKey();
 });
 
 // ── Fail-safe release ─────────────────────────────────────────────────────────
@@ -885,6 +946,7 @@ function releaseAllControls(){
   Object.keys(heldKeys).forEach(k => { heldKeys[k] = false; });
   clearInterval(keyMoveInterval);
   keyMoveInterval = null;
+  if(camKeyHeld) stopCamKey();
 
   // reset() clears the repeat timer and sends STOP / CAM_STOP.
   [deskMoveJoy, deskCamJoy, mobMoveJoy, mobCamJoy].forEach(j => {
@@ -979,7 +1041,7 @@ function playNetworkAlarm(){
       detLog.innerHTML = '<div class="log-entry muted">Waiting for detection events…</div>';
     } else {
       data.detections.forEach(d => {
-        const color = '#22c55e';  // person is the only category currently produced
+        const color = detectionColor(d.Category);
         const e = document.createElement('div');
         e.className = 'log-entry detection';
         e.innerHTML = `<span class="mono">${escapeHtml(d.Timestamp.slice(11,19))}</span> `+
@@ -1001,40 +1063,80 @@ function playNetworkAlarm(){
   } catch(e){ console.log('Could not load logs:', e); }
 })();
 
-// ── Stream watchdog ───────────────────────────────────────────────────────────
-// MJPEG src never changes, so comparing img.src to detect freezes does not
-// work. Instead, listen for the 'load' event which fires each time a new
-// MJPEG frame boundary is decoded by the browser. If no frame arrives within
-// FREEZE_MS the stream is considered frozen and the src is refreshed.
-(function(){
-  const feedUrl  = '/annotated_feed';
-  const FREEZE_MS = 5000;   // declare frozen after 5s with no new frame
+// ── Video stream ──────────────────────────────────────────────────────────────
+// Only the VISIBLE layout's <img> gets the feed. Both used to load it, so
+// every Monitor page held two MJPEG connections and the laptop encoded every
+// frame twice per viewer, with one copy going to a hidden image.
+// The media queries match style.css: phone landscape shows the phone layout,
+// phone portrait shows only the "rotate" warning, anything wider the desktop.
+// The max-height half catches large phones: held sideways they are wider than
+// 900px (iPhone Pro Max is 932) and used to get the desktop page.
+const FEED_URL        = '/annotated_feed';
+const PHONE_LANDSCAPE = window.matchMedia('screen and (orientation: landscape) and (max-width: 900px), screen and (orientation: landscape) and (max-height: 500px)');
+const PHONE_PORTRAIT  = window.matchMedia('screen and (max-width: 900px) and (orientation: portrait)');
 
+function visibleStreamId(){
+  if(PHONE_PORTRAIT.matches) return null;
+  return PHONE_LANDSCAPE.matches ? 'mobileStream' : 'liveStream';
+}
+
+function attachStream(forceReload){
+  const active = visibleStreamId();
   ['liveStream', 'mobileStream'].forEach(id => {
     const img = document.getElementById(id);
     if(!img) return;
-
-    let lastFrameAt = Date.now();
-
-    img.addEventListener('load', () => {
-      lastFrameAt = Date.now();
-      // Hide error panel as soon as a real frame arrives
-      const err = document.getElementById('streamError');
-      if(err && err.style.display !== 'none'){
-        err.style.display = 'none';
+    if(id === active){
+      if(forceReload || !img.getAttribute('src')){
         img.style.display = 'block';
+        img.src = FEED_URL + '?t=' + Date.now();   // cache-buster forces a new connection
       }
-    });
-
-    setInterval(() => {
-      if(Date.now() - lastFrameAt > FREEZE_MS){
-        // Force reconnect by appending a cache-buster
-        img.src = feedUrl + '?t=' + Date.now();
-        lastFrameAt = Date.now(); // reset so we don't spam reconnects
-      }
-    }, 1000);
+    } else if(img.getAttribute('src')){
+      img.removeAttribute('src');   // closes the hidden image's connection
+    }
   });
-})();
+}
+
+function reloadStream(){
+  const err = document.getElementById('streamError');
+  if(err) err.style.display = 'none';
+  attachStream(true);
+}
+
+document.getElementById('liveStream').addEventListener('load', () => {
+  // Hide the error panel as soon as a real frame arrives.
+  const err = document.getElementById('streamError');
+  if(err && err.style.display !== 'none'){
+    err.style.display = 'none';
+    document.getElementById('liveStream').style.display = 'block';
+  }
+});
+
+PHONE_LANDSCAPE.addEventListener('change', () => attachStream(false));
+PHONE_PORTRAIT.addEventListener('change',  () => attachStream(false));
+attachStream(false);
+
+// Reconnect the video whenever the Socket.IO link to the laptop comes back.
+// The laptop always sends frames (a placeholder while the rover is offline),
+// so the picture can only freeze when the browser's own connection to the
+// laptop breaks, and the socket notices exactly that. The old freeze check
+// counted the <img>'s 'load' events, but Chrome fires 'load' only once for
+// an MJPEG stream (verified in Chromium), so it reloaded the video every 5 s.
+let socketWasConnected = socket.connected;
+socket.on('connect', () => {
+  if(socketWasConnected) reloadStream();
+  socketWasConnected = true;
+});
+
+// ── Full screen (phone layout) ────────────────────────────────────────────────
+const fsBtn = document.getElementById('mobFullscreenBtn');
+function toggleFullscreen(){
+  if(document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+if(!document.documentElement.requestFullscreen) fsBtn.style.display = 'none';
+document.addEventListener('fullscreenchange', () => {
+  fsBtn.textContent = document.fullscreenElement ? 'Exit full' : 'Full screen';
+});
 
 // ── Elapsed timer ─────────────────────────────────────────────────────────────
 setInterval(() => {

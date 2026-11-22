@@ -30,6 +30,7 @@ def register_routes(main):
     """
     import recorder
     import camera as cam
+    import yolo
 
     app = main.app
     login_required = main.login_required
@@ -428,6 +429,40 @@ def register_routes(main):
             return jsonify_fn({'found': True, 'mission_id': mission['Mission_ID'], 'location': mission['Location']})
         return jsonify_fn({'found': False, 'mission_id': None})
 
+    def _video_clock(meta):
+        """Return a function mapping a wall-clock datetime to seconds into the
+        recording, built from the sidecar's timeline checkpoints, or None for
+        recordings made before checkpoints existed.
+
+        The recorder can fall behind and skip frames when the CPU is busy, so
+        the file covers more real time than its length (measured 3.5-5.6%
+        short). "Seconds since the first frame" then put every marker late —
+        ~9 s by the end of a 4-minute mission. Between two checkpoints the
+        frame count is interpolated, which lands on the right frame however
+        many were skipped. A negative result means before the recording."""
+        if not meta or len(meta.get('timeline') or []) < 2:
+            return None
+        fps = float(meta.get('fps') or 15.0)
+        points = [(main._parse_db_datetime(t), n) for n, t in meta['timeline']]
+        points = [(t, n) for t, n in points if t is not None]
+        if len(points) < 2:
+            return None
+
+        def clock(when):
+            t0, n0 = points[0]
+            if when <= t0:
+                return (when - t0).total_seconds()
+            for (ta, na), (tb, nb) in zip(points, points[1:]):
+                if when <= tb:
+                    span = (tb - ta).total_seconds()
+                    frac = (when - ta).total_seconds() / span if span > 0 else 0.0
+                    return (na + frac * (nb - na)) / fps
+            # Past the last checkpoint (a recording still in progress, or cut
+            # short by a crash): assume real time from there.
+            tl, nl = points[-1]
+            return nl / fps + (when - tl).total_seconds()
+        return clock
+
     @app.route('/api/missions/<int:mission_id>/report')
     @login_required
     def mission_report(mission_id):
@@ -469,6 +504,7 @@ def register_routes(main):
             timeline_origin = main._parse_db_datetime(recording_meta.get('started_at'))
         if timeline_origin is None:
             timeline_origin = mission_start
+        video_clock = _video_clock(recording_meta)
 
         media_detections = []
         for detection in detections:
@@ -478,8 +514,13 @@ def register_routes(main):
                 if row.get('VideoPath') else None
             )
             detection_time = main._parse_db_datetime(row.get('Timestamp'))
-            if timeline_origin and detection_time:
+            if detection_time and video_clock:
+                raw_offset = video_clock(detection_time)
+            elif timeline_origin and detection_time:
                 raw_offset = (detection_time - timeline_origin).total_seconds()
+            else:
+                raw_offset = None
+            if raw_offset is not None:
                 # A negative offset means the detection happened before this
                 # file started recording — it genuinely is not in this
                 # footage. Clamp to 0 so the marker is still reachable, but
@@ -656,29 +697,54 @@ def register_routes(main):
         _placeholder_jpeg = jpeg.tobytes()
         return _placeholder_jpeg
 
+    # YOLO boxes older than this are not drawn. YOLO refreshes them every
+    # ~0.7 s on this laptop's CPU; anything older belongs to a stopped or
+    # stalled YOLO thread and would mark a person who has since moved.
+    DETECTION_MAX_AGE_S = 1.5
+
     @app.route('/annotated_feed')
     @login_required
     def annotated_feed():
-        """MJPEG stream to browser — YOLO-annotated frames when available,
-        falls back to raw frame, falls back to placeholder so the connection
-        stays alive and the browser always shows something."""
-        import camera as cam
+        """MJPEG stream to browser: every live frame at full rate, with the
+        latest YOLO boxes drawn on top. Falls back to a placeholder so the
+        connection stays alive and the browser always shows something.
+
+        The video never waits for YOLO. It used to show YOLO's own annotated
+        frame, so the picture only moved as fast as inference ran — under
+        2 fps, each frame ~0.6 s late, whenever the CPU was busy.
+
+        Each new rover frame is sent once, as it arrives. With no boxes to
+        draw it is the rover's own JPEG, passed through untouched; only a
+        frame that needs boxes is decoded and re-encoded. Re-encoding every
+        frame for every viewer, plus a fixed 33 ms sleep after that work,
+        capped the feed at ~12 fps on this laptop."""
         def generate():
+            last_seq = None
             while True:
-                with cam.annotated_frame_lock:
-                    ann = cam.annotated_frame.copy() if cam.annotated_frame is not None else None
                 with cam.latest_frame_lock:
-                    raw = cam.latest_frame.copy() if cam.latest_frame is not None else None
+                    seq, raw_jpeg, frame = cam.frame_seq, cam.latest_jpeg, cam.latest_frame
 
-                frame = ann if ann is not None else raw
+                if raw_jpeg is None:
+                    last_seq = None
+                    yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n'
+                           + _get_placeholder() + b'\r\n')
+                    time.sleep(0.2)          # placeholder only keeps the connection alive
+                    continue
+                if seq == last_seq:
+                    time.sleep(0.005)        # no new frame from the rover yet
+                    continue
+                last_seq = seq
 
-                if frame is not None:
-                    _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                    payload = jpeg.tobytes()
+                with cam.detections_lock:
+                    fresh = time.monotonic() - cam.detections_at <= DETECTION_MAX_AGE_S
+                    boxes = list(cam.detections) if fresh else []
+                if boxes:
+                    img = frame.copy()
+                    yolo.draw_detections(img, boxes)
+                    payload = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 else:
-                    payload = _get_placeholder()
+                    payload = raw_jpeg
 
                 yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + payload + b'\r\n')
-                time.sleep(0.033)  # ~30fps cap
 
         return response_cls(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')

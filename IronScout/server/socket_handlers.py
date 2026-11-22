@@ -228,8 +228,10 @@ def register_socket_handlers(main):
             _stop_rover()
             _broadcast_control()
         # Only the rover's own disconnect should tell browsers it went
-        # offline — a browser tab closing is not a rover outage.
-        if role == 'rover':
+        # offline — a browser tab closing is not a rover outage. Nor is an
+        # old rover socket timing out after the rover already reconnected
+        # on a new one: that used to show ROVER OFFLINE on a live rover.
+        if role == 'rover' and 'rover' not in socket_roles.values():
             socketio.emit('rover_status', {'online': False}, to=main.BROWSER_ROOM)
 
     # ─────────────────────────────────────────────────────────────────────

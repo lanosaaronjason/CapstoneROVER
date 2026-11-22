@@ -43,6 +43,18 @@ _recorder_stop   = threading.Event()
 RECORDING_FPS    = 15.0
 FRAME_INTERVAL_S = 1.0 / RECORDING_FPS
 
+# Timeline checkpoints: every CHECKPOINT_FRAMES written frames (1 s of video)
+# the sidecar notes which wall-clock instant that frame count was reached.
+# When the CPU is busy (YOLO on a throttled laptop) this loop falls behind and
+# resyncs, so the file ends up SHORTER than the time it covers — measured
+# 3.5-5.6% short, ~9 s over a 4-minute mission — and a marker placed by
+# "seconds since the first frame" landed later and later in the footage.
+# Interpolating between checkpoints maps any moment to the right frame no
+# matter how many were skipped. Rewritten every SIDECAR_EVERY_FRAMES so a
+# crash mid-mission still leaves a usable timeline.
+CHECKPOINT_FRAMES    = int(RECORDING_FPS)
+SIDECAR_EVERY_FRAMES = CHECKPOINT_FRAMES * 5
+
 
 def _write_sidecar(meta_path, payload):
     """Write the recording's timeline metadata beside the MP4.
@@ -97,6 +109,22 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
     gap_frames     = 0       # frames repeated during the CURRENT outage only
     waited         = 0
     in_gap         = False
+    timeline       = []      # [[frames_written, wall-clock ISO time], ...]
+
+    def meta(final=False):
+        payload = {
+            'mission_id':     mission_id,
+            'video':          os.path.basename(vpath),
+            'started_at':     started_at.isoformat(timespec='milliseconds'),
+            'fps':            RECORDING_FPS,
+            'frames_written': frames_written,
+            'held_frames':    held_frames,
+            'duration_s':     round(frames_written / RECORDING_FPS, 3),
+            'timeline':       timeline,
+        }
+        if final:
+            payload['ended_at'] = datetime.datetime.now().isoformat(timespec='milliseconds')
+        return payload
     # Next scheduled write time (monotonic clock). Recomputed relative to
     # "now" whenever we (re)start writing, rather than accumulated purely
     # from sleep() calls — sleep() plus the time spent copying/writing a
@@ -155,16 +183,17 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
                     time.sleep(1)
                     continue
                 started_at = datetime.datetime.now()
+                timeline.append([0, started_at.isoformat(timespec='milliseconds')])
                 print(f"[VIDEO] Writer ready {w}x{h} @ {RECORDING_FPS:.0f}fps")
-                _write_sidecar(meta_path, {
-                    'mission_id': mission_id,
-                    'video':      os.path.basename(vpath),
-                    'started_at': started_at.isoformat(timespec='milliseconds'),
-                    'fps':        RECORDING_FPS,
-                })
+                _write_sidecar(meta_path, meta())
 
             writer.write(frame)
             frames_written += 1
+            if frames_written % CHECKPOINT_FRAMES == 0:
+                timeline.append([frames_written,
+                                 datetime.datetime.now().isoformat(timespec='milliseconds')])
+                if frames_written % SIDECAR_EVERY_FRAMES == 0:
+                    _write_sidecar(meta_path, meta())
 
             now = time.monotonic()
             if next_write_time is None:
@@ -188,16 +217,9 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
                   f"({frames_written / RECORDING_FPS:.1f}s, "
                   f"{held_frames} held frames)")
             if started_at is not None:
-                _write_sidecar(meta_path, {
-                    'mission_id':     mission_id,
-                    'video':          os.path.basename(vpath),
-                    'started_at':     started_at.isoformat(timespec='milliseconds'),
-                    'fps':            RECORDING_FPS,
-                    'frames_written': frames_written,
-                    'held_frames':    held_frames,
-                    'duration_s':     round(frames_written / RECORDING_FPS, 3),
-                    'ended_at':       datetime.datetime.now().isoformat(timespec='milliseconds'),
-                })
+                timeline.append([frames_written,
+                                 datetime.datetime.now().isoformat(timespec='milliseconds')])
+                _write_sidecar(meta_path, meta(final=True))
         else:
             print("[VIDEO] Nothing saved — no frames received.")
 

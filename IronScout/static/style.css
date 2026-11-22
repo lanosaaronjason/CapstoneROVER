@@ -790,14 +790,25 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   display: none;
 }
 
-/* Show fullscreen overlay only on mobile landscape */
-@media screen and (max-width: 900px) and (orientation: landscape) {
+/* Phone layout only on mobile landscape. The max-height half catches large
+   phones, which are wider than 900px when held sideways. Keep in sync with
+   PHONE_LANDSCAPE in monitor.html. */
+@media screen and (orientation: landscape) and (max-width: 900px),
+       screen and (orientation: landscape) and (max-height: 500px) {
   /* Hide desktop monitor layout */
   .monitor-page-body .monitor-layout { display: none !important; }
 
   /* Show fullscreen mobile monitor */
   .mobile-monitor {
-    display: block;
+    display: grid;
+    /* info + move stick | video | detections + camera stick */
+    /* The feed is 4:3 (640x480) and a phone in landscape is short, so the
+       video is limited by height. The centre column is only as wide as the
+       picture; the side columns share what is left instead of leaving black
+       bars beside the video. vh line is the fallback for browsers without dvh. */
+    grid-template-columns: minmax(156px, 1fr) minmax(0, calc(100vh * 4 / 3)) minmax(156px, 1fr);
+    grid-template-columns: minmax(156px, 1fr) minmax(0, calc(100dvh * 4 / 3)) minmax(156px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     position: fixed;
     inset: 0;
     z-index: 50;
@@ -843,39 +854,67 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   .mobile-monitor { display: none !important; }
 }
 
-/* Mobile overlay panels */
+/* Mobile side columns: info panel on top, joystick pinned to the bottom */
+.mob-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px;
+  min-width: 0;
+  min-height: 0;
+}
+.mob-video {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
 .mobile-overlay {
-  position: absolute;
-  z-index: 10;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
+  background: rgba(255, 255, 255, 0.07);
   border-radius: 10px;
-  padding: 8px 10px;
-  pointer-events: none;
+  padding: 6px 8px;
 }
-.mobile-overlay.mobile-bottom-left,
-.mobile-overlay.mobile-bottom-right {
-  pointer-events: all;
-}
-
-.mobile-top-left {
-  top: 10px;
-  left: 10px;
-  min-width: 120px;
-}
+/* On a short screen the info panel gives way; the joystick never shrinks. */
+.mobile-top-left,
 .mobile-top-right {
-  top: 10px;
-  right: 10px;
-  max-width: 140px;
-  text-align: right;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
-.mobile-bottom-left {
-  bottom: 12px;
-  left: 12px;
+/* Readings go two-per-row when the column is wide enough, which halves the
+   panel's height: on a 280px-high screen the single list was cut off. */
+.mobile-top-left {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  column-gap: 12px;
+  align-content: start;
 }
+.mob-stat-wide { grid-column: 1 / -1; }
+.mobile-top-right { position: relative; }
+.mob-fullscreen-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  font-size: 9px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+/* Very short screens: drop the MOVE / CAMERA captions so the readings fit. */
+@media (max-height: 300px) {
+  .mob-stick-title { display: none; }
+}
+.mobile-bottom-left,
 .mobile-bottom-right {
-  bottom: 12px;
-  right: 12px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 8px;
+}
+.mob-log > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mob-stat {
@@ -883,7 +922,9 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-bottom: 3px;
+  /* Fixed row height: all 7 rows must fit above the joystick on a 300px-high phone */
+  height: 16px;
+  margin-bottom: 1px;
 }
 .mob-label {
   font-size: 9px;

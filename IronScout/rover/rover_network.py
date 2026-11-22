@@ -205,6 +205,23 @@ def _range_limit_state(bars, quality_pct):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 def network_thread():
+    """Run the network health loop, and restart it if it raises.
+
+    Same reason as rover_hardware.sensor_thread: a failed I2C STOP used to
+    end this thread with cfg.network_blocked stuck on, locking forward
+    motion until the Pi was restarted."""
+    while True:
+        try:
+            _network_loop()
+            return
+        except Exception as e:
+            if not cfg.running:
+                return
+            print(f"[NET] Network thread error (restarting): {e}")
+            time.sleep(0.5)
+
+
+def _network_loop():
     """Monitor Pi→laptop control link via round-trip latency.
     Blocks until mission_ready fires so emissions always carry a valid mission_id.
     Uses a spike filter — severity must be confirmed across 2 consecutive
@@ -346,6 +363,10 @@ def _handle_server_beacon(data, nonces):
     discovered = f"http://{server_ip}:{server_port}"
     if discovered != cfg.SERVER_URL:
         cfg.SERVER_URL = discovered
+        # The Socket.IO client retries the address it was last given.
+        # Without this, a laptop that came back on a new IP was found here
+        # but the client kept dialling the old address forever.
+        sio.connection_url = discovered
         print(f"[DISCOVERY] Server found → {cfg.SERVER_URL}")
     cfg.server_discovered.set()
     return True
