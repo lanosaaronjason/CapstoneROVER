@@ -4,6 +4,7 @@ import datetime
 import glob
 import hmac
 import os
+import re
 import secrets
 import threading
 import time
@@ -171,8 +172,20 @@ def register_routes(main):
                                'at': last_battery['Timestamp']}
                 except (TypeError, ValueError):
                     battery = None
+        # What yolo.py actually loaded, instead of a model name typed into the
+        # template — that said "Person Detection" whatever best.pt held, and
+        # the file is being swapped for the body-part model.
+        yolo_mod = main.yolo
+        model = {
+            'available': yolo_mod.YOLO_AVAILABLE,
+            'file': os.path.basename(yolo_mod.MODEL_PATH),
+            'mode': yolo_mod.MODEL_MODE,
+            'classes': ', '.join(str(n) for n in yolo_mod.MODEL_NAMES.values()),
+        }
         return render_template_fn(
             'dashboard.html',
+            model=model,
+            today=datetime.date.today().isoformat(),
             total_missions=total_missions,
             total_detections=total_detections,
             total_alerts=total_alerts,
@@ -185,20 +198,143 @@ def register_routes(main):
             operator_role=session_obj.get('role')
         )
 
+    @app.context_processor
+    def _inject_active_mission():
+        """active_mission_id for every page: the header badge links to the
+        live Monitor, and the Missions page swaps "New Mission" for a link to
+        it (the server refuses a second mission anyway, but only after the
+        operator had filled in the form)."""
+        if 'operator_id' not in session_obj:
+            return {}
+        conn = get_db()
+        row = conn.execute(
+            "SELECT Mission_ID FROM Missions WHERE Status='Active' "
+            "ORDER BY StartTime DESC LIMIT 1").fetchone()
+        conn.close()
+        return {'active_mission_id': row[0] if row else None}
+
+    # ── Mission lists (Missions + Reports pages) ─────────────────────────────
+    # Both pages used to load every mission into one ever-growing page. They
+    # now take search/filter/sort/page from the query string and load only
+    # one page of rows, so the page stays the same length however many
+    # missions there are, and Back / reload keep the current search.
+    MISSIONS_PER_PAGE = 20
+    REPORTS_PER_PAGE  = 12        # report cards: 2, 3 or 4 per row all divide 12
+    MISSION_STATUSES  = ('Active', 'Completed')
+    MAX_SEARCH_LEN    = 100
+
+    def _valid_date(text):
+        """'YYYY-MM-DD' from a date input, or '' if it is not a real date."""
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except (TypeError, ValueError):
+            return ''
+
+    # Same rule as the report's own detection list (mission_report), so a
+    # card's count matches the report it opens.
+    DETECTION_COUNT_SQL = ("(SELECT COUNT(*) FROM VideoFeed v WHERE v.Mission_ID=m.Mission_ID "
+                           "AND v.DetectedObject IS NOT NULL)")
+
+    def _mission_list(args, per_page, only_status=None, with_counts=False):
+        """One page of missions matching the request's filters.
+
+        Returns (rows, f): f holds the cleaned filter values for the form,
+        the paging numbers, and `args` — the active filters only, for
+        building page links that keep them."""
+        q = (args.get('q') or '').strip()[:MAX_SEARCH_LEN]
+        status = args.get('status', '') if only_status is None else ''
+        if status not in MISSION_STATUSES:
+            status = ''
+        date_from = _valid_date(args.get('from'))
+        date_to = _valid_date(args.get('to'))
+        sort = 'oldest' if args.get('sort') == 'oldest' else 'newest'
+        # Reports page: only missions where something was (or wasn't) found.
+        found = args.get('found', '') if with_counts else ''
+        if found not in ('yes', 'no'):
+            found = ''
+        try:
+            page = max(1, int(args.get('page', 1)))
+        except (TypeError, ValueError):
+            page = 1
+
+        where, params = [], []
+        if only_status:
+            where.append("m.Status = ?")
+            params.append(only_status)
+        if status:
+            where.append("m.Status = ?")
+            params.append(status)
+        if q:
+            # Location or rover name contains the text. % and _ are escaped
+            # so they match literally instead of acting as wildcards.
+            like = '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+            cond = "(m.Location LIKE ? ESCAPE '\\' OR r.Name LIKE ? ESCAPE '\\'"
+            params += [like, like]
+            # ...or it is a mission number as shown on screen: M-012, m12, #12, 12.
+            m_id = re.fullmatch(r'(?:m-?|#)?0*(\d{1,9})', q, re.IGNORECASE)
+            if m_id:
+                cond += " OR m.Mission_ID = ?"
+                params.append(int(m_id.group(1)))
+            where.append(cond + ")")
+        if date_from:
+            where.append("m.StartTime >= ?")
+            params.append(date_from)
+        if date_to:
+            # Inclusive of the whole "to" day: StartTime is 'YYYY-MM-DD HH:MM:SS'.
+            next_day = datetime.date.fromisoformat(date_to) + datetime.timedelta(days=1)
+            where.append("m.StartTime < ?")
+            params.append(next_day.isoformat())
+
+        if found:
+            where.append(DETECTION_COUNT_SQL + (" > 0" if found == 'yes' else " = 0"))
+
+        sql_from = (" FROM Missions m LEFT JOIN Rovers r ON m.Rover_ID=r.Rover_ID"
+                    + (" WHERE " + " AND ".join(where) if where else ""))
+        order = "ASC" if sort == 'oldest' else "DESC"
+        # Report cards show what each mission found and how long it ran. Both
+        # are computed for this page's rows only (idx_video_mission_time).
+        extra_cols = ((", " + DETECTION_COUNT_SQL + " AS DetectionCount"
+                       ", (SELECT COUNT(*) FROM VideoFeed v WHERE v.Mission_ID=m.Mission_ID"
+                       " AND v.DetectedObject IS NOT NULL AND v.Category='person') AS PersonCount"
+                       ", CAST(ROUND((julianday(m.EndTime) - julianday(m.StartTime)) * 86400) AS INTEGER) AS DurationS")
+                      if with_counts else "")
+        conn = get_db()
+        total = conn.execute("SELECT COUNT(*)" + sql_from, params).fetchone()[0]
+        pages = max(1, -(-total // per_page))
+        page = min(page, pages)           # e.g. a bookmarked page 9 after deletions
+        rows = conn.execute(
+            "SELECT m.*, r.Name as RoverName" + extra_cols + sql_from
+            + f" ORDER BY m.StartTime {order}, m.Mission_ID {order} LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]
+        ).fetchall()
+        conn.close()
+
+        active_args = {k: v for k, v in
+                       (('q', q), ('status', status), ('from', date_from),
+                        ('to', date_to), ('found', found), ('sort', 'oldest' if sort == 'oldest' else ''))
+                       if v}
+        f = {
+            'q': q, 'status': status, 'from': date_from, 'to': date_to, 'sort': sort, 'found': found,
+            'page': page, 'pages': pages, 'total': total, 'per_page': per_page,
+            'first': (page - 1) * per_page + 1 if total else 0,
+            'last': min(page * per_page, total),
+            'filtered': any(k in active_args for k in ('q', 'status', 'from', 'to', 'found')),
+            'args': active_args,
+        }
+        return rows, f
+
     @app.route('/missions')
     @login_required
     def missions():
+        missions_list, f = _mission_list(request_fn.args, MISSIONS_PER_PAGE)
         conn = get_db()
-        missions_list = conn.execute(
-            "SELECT m.*, r.Name as RoverName FROM Missions m "
-            "LEFT JOIN Rovers r ON m.Rover_ID=r.Rover_ID "
-            "ORDER BY m.StartTime DESC"
-        ).fetchall()
         rovers = conn.execute("SELECT * FROM Rovers").fetchall()
         conn.close()
         return render_template_fn(
             'missions.html',
             missions=missions_list,
+            f=f,
+            statuses=MISSION_STATUSES,
             rovers=rovers,
             active_missions=get_active_missions_count(),
             operator_name=session_obj.get('name'),
@@ -230,16 +366,11 @@ def register_routes(main):
     @app.route('/reports')
     @login_required
     def reports():
-        conn = get_db()
-        completed = conn.execute(
-            "SELECT m.*, r.Name as RoverName FROM Missions m "
-            "LEFT JOIN Rovers r ON m.Rover_ID=r.Rover_ID "
-            "WHERE m.Status='Completed' ORDER BY m.EndTime DESC"
-        ).fetchall()
-        conn.close()
+        completed, f = _mission_list(request_fn.args, REPORTS_PER_PAGE, only_status='Completed', with_counts=True)
         return render_template_fn(
             'reports.html',
             missions=completed,
+            f=f,
             active_missions=get_active_missions_count(),
             operator_name=session_obj.get('name'),
             operator_role=session_obj.get('role')

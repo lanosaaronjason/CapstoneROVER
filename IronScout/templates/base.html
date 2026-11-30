@@ -8,25 +8,7 @@
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
-<script>
-// Applied here, immediately after <body> opens, rather than on
-// DOMContentLoaded: the browser has not painted the page yet, so the
-// saved theme is in place for the first frame. Running it at the end of
-// the document instead made every load flash dark before switching to
-// light. Kept inline and tiny on purpose — an external file would be a
-// network round trip in front of first paint.
-// CSS keys off body.light-mode, so document.body must already exist,
-// which is why this sits here and not in <head>.
-(function () {
-  try {
-    if (localStorage.getItem('ironscout-theme') === 'light') {
-      document.body.classList.add('light-mode');
-    }
-  } catch (e) {
-    // Storage unavailable — fall through to the default dark theme.
-  }
-})();
-</script>
+{% include "_theme_init.html" %}
 
 
 {% if session.operator_id %}
@@ -51,21 +33,21 @@
       <span class="brand-name">IronScout</span>
     </div>
 
-    <nav class="sidebar-nav">
-      <a href="{{ url_for('dashboard') }}" class="nav-item {% if request.endpoint=='dashboard' %}active{% endif %}">
+    <nav class="sidebar-nav" aria-label="Main">
+      <a href="{{ url_for('dashboard') }}" class="nav-item {% if request.endpoint=='dashboard' %}active{% endif %}"{% if request.endpoint=='dashboard' %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
         Dashboard
       </a>
-      <a href="{{ url_for('missions') }}" class="nav-item {% if request.endpoint in ['missions','monitor'] %}active{% endif %}">
+      <a href="{{ url_for('missions') }}" class="nav-item {% if request.endpoint in ['missions','monitor'] %}active{% endif %}"{% if request.endpoint in ['missions','monitor'] %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
         Missions
       </a>
-      <a href="{{ url_for('reports') }}" class="nav-item {% if request.endpoint=='reports' %}active{% endif %}">
+      <a href="{{ url_for('reports') }}" class="nav-item {% if request.endpoint=='reports' %}active{% endif %}"{% if request.endpoint=='reports' %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
         Reports
       </a>
       {% if session.role == 'Admin' %}
-      <a href="{{ url_for('admin') }}" class="nav-item {% if request.endpoint=='admin' %}active{% endif %}">
+      <a href="{{ url_for('admin') }}" class="nav-item {% if request.endpoint=='admin' %}active{% endif %}"{% if request.endpoint=='admin' %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         User Management
       </a>
@@ -83,7 +65,7 @@
       {# A POST form, not a link: a GET /logout could be fired by any other
          website (an <img src>), silently signing the operator out. #}
       <form method="post" action="{{ url_for('logout') }}" class="logout-form">
-        <button type="submit" class="logout-btn" title="Logout">
+        <button type="submit" class="logout-btn" title="Logout" aria-label="Log out">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
       </form>
@@ -93,31 +75,19 @@
   <!-- Main Content -->
   <main class="main-content">
     <header class="top-bar">
-      <button class="sidebar-toggle" onclick="toggleSidebar()">
+      <button class="sidebar-toggle" onclick="toggleSidebar()" aria-label="Open menu">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <div class="top-bar-title">{% block page_title %}{% endblock %}</div>
       <div class="top-bar-right">
-        <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Toggle dark/light mode">
-          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <!-- Moon icon (shown in dark mode) -->
-            <path id="moonIcon" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" style="display:block"/>
-            <!-- Sun icon (shown in light mode) -->
-            <circle id="sunIcon" cx="12" cy="12" r="5" style="display:none"/>
-            <line id="sunLine1" x1="12" y1="1" x2="12" y2="3" style="display:none"/>
-            <line id="sunLine2" x1="12" y1="21" x2="12" y2="23" style="display:none"/>
-            <line id="sunLine3" x1="4.22" y1="4.22" x2="5.64" y2="5.64" style="display:none"/>
-            <line id="sunLine4" x1="18.36" y1="18.36" x2="19.78" y2="19.78" style="display:none"/>
-            <line id="sunLine5" x1="1" y1="12" x2="3" y2="12" style="display:none"/>
-            <line id="sunLine6" x1="21" y1="12" x2="23" y2="12" style="display:none"/>
-            <line id="sunLine7" x1="4.22" y1="19.78" x2="5.64" y2="18.36" style="display:none"/>
-            <line id="sunLine8" x1="18.36" y1="5.64" x2="19.78" y2="4.22" style="display:none"/>
-          </svg>
-        </button>
-        <div class="status-indicator {% if active_missions is defined and active_missions > 0 %}active{% else %}idle{% endif %}" id="missionStatusBadge">
+        {% include "_theme_toggle.html" %}
+        {# A link to the live Monitor while a mission runs (no href = plain
+           text on standby). Kept in step live by the script below. #}
+        <a class="status-indicator {% if active_mission_id %}active{% else %}idle{% endif %}" id="missionStatusBadge"
+           {% if active_mission_id %}href="{{ url_for('monitor', mission_id=active_mission_id) }}" title="Open the live mission"{% endif %}>
           <span class="status-dot" id="missionStatusDot"></span>
-          <span id="missionStatusText">{{ 'ACTIVE MISSION' if active_missions is defined and active_missions > 0 else 'STANDBY' }}</span>
-        </div>
+          <span id="missionStatusText">{{ 'ACTIVE MISSION' if active_mission_id else 'STANDBY' }}</span>
+        </a>
       </div>
     </header>
 
@@ -156,19 +126,26 @@ function closeSidebar(){
   globalSocket.on('connect', function(){
     globalSocket.emit('join_browser', {});
   });
-  function setStatus(active){
+  function setStatus(missionId){
     var badge = document.getElementById('missionStatusBadge');
     var text  = document.getElementById('missionStatusText');
     if(!badge) return;
-    badge.className  = 'status-indicator ' + (active ? 'active' : 'idle');
-    text.textContent = active ? 'ACTIVE MISSION' : 'STANDBY';
+    badge.className  = 'status-indicator ' + (missionId ? 'active' : 'idle');
+    text.textContent = missionId ? 'ACTIVE MISSION' : 'STANDBY';
+    if(missionId){
+      badge.href  = '/monitor/' + missionId;
+      badge.title = 'Open the live mission';
+    } else {
+      badge.removeAttribute('href');
+      badge.removeAttribute('title');
+    }
   }
   // Mission state only. It used to also flip to ACTIVE MISSION whenever the
   // rover connected — but the rover stays connected between missions, so
   // the header claimed a mission while none was running. Rover link state
   // is shown on the Monitor page instead (#roverLink).
-  globalSocket.on('mission_ended',   function(){ setStatus(false); });
-  globalSocket.on('mission_started', function(){ setStatus(true); });
+  globalSocket.on('mission_ended',   function(){ setStatus(null); });
+  globalSocket.on('mission_started', function(d){ setStatus(d && d.mission_id); });
 })();
 </script>
 {% block scripts %}{% endblock %}

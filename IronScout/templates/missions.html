@@ -2,22 +2,41 @@
 {% block title %}Missions{% endblock %}
 {% block page_title %}Mission Control{% endblock %}
 
+{% import "_list_controls.html" as lc %}
+
 {% block content %}
 <div class="missions-page">
 
   <div class="missions-toolbar">
     <div class="toolbar-left">
       <h2>All Missions</h2>
-      <span class="badge badge-gray">{{ missions|length }} total</span>
+      <span class="badge badge-gray">{{ '{:,}'.format(f.total) }} {{ 'found' if f.filtered else 'total' }}</span>
     </div>
+    {# One mission at a time: the server refuses a second one, so offer the
+       running mission instead of a form that can only fail. #}
+    {% if active_mission_id %}
+    <div class="toolbar-right">
+      <a class="btn-outline" href="{{ url_for('monitor', mission_id=active_mission_id) }}">Open active mission M-{{ '%03d'|format(active_mission_id) }}</a>
+      <button class="btn-primary" disabled title="End the active mission before starting a new one">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        New Mission
+      </button>
+    </div>
+    {% else %}
     <button class="btn-primary" onclick="openNewMission()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       New Mission
     </button>
+    {% endif %}
   </div>
 
   <div class="section-card">
+    {% if missions or f.filtered %}
+    {{ lc.filter_bar('missions', f, 'Search location, rover or mission ID (e.g. M-012)', statuses) }}
+    {{ lc.summary(f, 'missions') }}
+    {% endif %}
     {% if missions %}
+    <div class="table-wrap">
     <table class="data-table">
       <thead>
         <tr>
@@ -34,7 +53,7 @@
         {% for m in missions %}
         <tr>
           <td class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</td>
-          <td>{{ m.Location }}</td>
+          <td class="cell-truncate" title="{{ m.Location }}">{{ m.Location }}</td>
           <td>{{ m.RoverName }}</td>
           <td class="mono">{{ m.StartTime[:16] }}</td>
           <td class="mono">{{ m.EndTime[:16] if m.EndTime else '—' }}</td>
@@ -44,7 +63,10 @@
             <a href="{{ url_for('monitor', mission_id=m.Mission_ID) }}" class="btn-sm btn-primary">Monitor</a>
             <button class="btn-sm btn-danger" onclick="endMission({{ m.Mission_ID }})">End</button>
             {% else %}
-            <button class="btn-sm btn-outline" onclick="viewReport({{ m.Mission_ID }})">Report</button>
+            {# The full report (video, timeline, screenshots) lives on the
+               Reports page, which opens it straight from ?mission=<id>. This
+               page used to render its own older, table-only copy of it. #}
+            <a href="{{ url_for('reports', mission=m.Mission_ID) }}" class="btn-sm btn-outline">Report</a>
             {% endif %}
             {% if session.role == 'Admin' %}
             <button class="btn-sm btn-danger" onclick="deleteMission({{ m.Mission_ID }})">Delete</button>
@@ -54,6 +76,13 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
+    {{ lc.pagination('missions', f) }}
+    {% elif f.filtered %}
+    <div class="empty-state large">
+      <p>No missions match these filters.</p>
+      <a class="btn-outline" href="{{ url_for('missions') }}">Clear filters</a>
+    </div>
     {% else %}
     <div class="empty-state large">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
@@ -66,10 +95,10 @@
 
 <!-- New Mission Modal -->
 <div class="modal-overlay" id="missionModal" style="display:none">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="missionModalTitle">
     <div class="modal-header">
-      <h3>Create New Mission</h3>
-      <button class="modal-close" onclick="closeMissionModal()">✕</button>
+      <h3 id="missionModalTitle">Create New Mission</h3>
+      <button class="modal-close" onclick="closeMissionModal()" aria-label="Close">✕</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
@@ -91,40 +120,12 @@
     </div>
   </div>
 </div>
-
-<!-- Report Modal -->
-<div class="modal-overlay" id="reportModal" style="display:none">
-  <div class="modal modal-large">
-    <div class="modal-header">
-      <h3>Mission Report</h3>
-      <button class="modal-close" onclick="document.getElementById('reportModal').style.display='none'">✕</button>
-    </div>
-    <div class="modal-body" id="reportContent">Loading…</div>
-  </div>
-</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-// Same implementation as reports.html's escapeHtml() — kept identical so
-// both pages behave consistently. Needed here because the report modal
-// renders mission/detection fields via innerHTML; Location in particular
-// is free-form text an operator typed in at mission-creation time, with
-// no server-side sanitization, so without this a Location like
-// '<img src=x onerror=alert(document.cookie)>' would execute in the
-// browser of anyone who later opens this mission's report — a stored
-// XSS that could hijack an Admin's session.
-// The apostrophe must be in the map itself: the character class above
-// matches it, so a missing entry turned every ' into the text "undefined".
-function escapeHtml(value){
-  return String(value ?? '')
-    .replace(/[&<>"']/g, function(ch){
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
-    });
-}
-
-function openNewMission(){ document.getElementById('missionModal').style.display='flex'; }
-function closeMissionModal(){ document.getElementById('missionModal').style.display='none'; }
+function openNewMission(){ openModal('missionModal'); }
+function closeMissionModal(){ closeModal('missionModal'); }
 
 let _missionSubmitInFlight = false;
 
@@ -143,7 +144,7 @@ async function submitMission(){
   const location = document.getElementById('location').value.trim();
   const rover_id = document.getElementById('rover_select').value;
   if(!location){
-    alert('Please enter a location.');
+    showToast('Please enter a location.', 'error');
     _missionSubmitInFlight = false;
     return;
   }
@@ -151,17 +152,16 @@ async function submitMission(){
   const btn = document.getElementById('deployMissionBtn');
   btn.disabled = true;
   try {
-    const res = await fetch('/api/missions', {
+    const data = await apiJson('/api/missions', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({location, rover_id: parseInt(rover_id)})
     });
-    const data = await res.json();
     if(data.success){
       window.location.href = `/monitor/${data.mission_id}`;
       return; // leaving the page — no need to re-enable
     } else {
-      alert(data.error || 'Error creating mission');
+      showToast(data.error || 'Error creating mission', 'error');
     }
   } finally {
     btn.disabled = false;
@@ -170,76 +170,26 @@ async function submitMission(){
 }
 
 async function endMission(id){
-  if(!confirm('End this mission?')) return;
-  const res = await fetch(`/api/missions/${id}/end`, {method:'POST'});
-  const data = await res.json();
+  if(!await confirmDialog('End this mission? The rover stops and recording ends.',
+                          { confirmLabel:'End Mission', danger:true })) return;
+  const data = await apiJson(`/api/missions/${id}/end`, {method:'POST'});
   if(data.success) location.reload();
-  else alert(data.error);
+  else showToast(data.error, 'error');
 }
 
-async function viewReport(id){
-  document.getElementById('reportModal').style.display='flex';
-  document.getElementById('reportContent').innerHTML = '<div class="loading-spinner"></div>';
-  const res = await fetch(`/api/missions/${id}/report`);
-  const d = await res.json();
-  if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${escapeHtml(d.error)}</p>`; return; }
-  const m = d.mission;
-  document.getElementById('reportContent').innerHTML = `
-    <div class="report-section">
-      <h4>Mission Details</h4>
-      <div class="report-grid">
-        <div><label>Mission ID</label><span>M-${String(m.Mission_ID).padStart(3,'0')}</span></div>
-        <div><label>Location</label><span>${escapeHtml(m.Location)}</span></div>
-        <div><label>Rover</label><span>${escapeHtml(m.RoverName || 'N/A')}</span></div>
-        <div><label>Start</label><span class="mono">${escapeHtml(m.StartTime)}</span></div>
-        <div><label>End</label><span class="mono">${escapeHtml(m.EndTime || 'N/A')}</span></div>
-        <div><label>Total Detections</label><span class="badge badge-green">${d.total_detections}</span></div>
-        <div><label>Total Alerts</label><span class="badge badge-red">${d.total_alerts}</span></div>
-      </div>
-    </div>
-    ${d.detections.length ? `
-    <div class="report-section">
-      <h4>Detections</h4>
-      <table class="data-table">
-        <thead><tr><th>Timestamp</th><th>Object</th><th>Category</th><th>Confidence</th></tr></thead>
-        <tbody>${d.detections.map(v=>`
-          <tr>
-            <td class="mono">${escapeHtml(v.Timestamp)}</td>
-            <td>${escapeHtml(v.DetectedObject)}</td>
-            <td><span class="badge badge-green">${escapeHtml(v.Category)}</span></td>
-            <td>${(v.ConfidenceScore*100).toFixed(1)}%</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>` : '<p style="color:var(--text-muted);padding:1rem">No detections recorded.</p>'}
-    ${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').length ? `
-    <div class="report-section">
-      <h4>Sensor Alerts</h4>
-      <table class="data-table">
-        <thead><tr><th>Timestamp</th><th>Sensor</th><th>Value</th></tr></thead>
-        <tbody>${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').map(s=>`
-          <tr>
-            <td class="mono">${escapeHtml(s.Timestamp)}</td>
-            <td>${escapeHtml(s.SensorType)}</td>
-            <td>${escapeHtml(s.Value)}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>` : '<p style="color:var(--text-muted);padding:1rem">No sensor alerts recorded.</p>'}
-  `;
-}
 async function deleteMission(id){
-  if(!confirm('Permanently delete this mission, its recording and its detection photos?')) return;
-  const res = await fetch(`/api/missions/${id}`, {method:'DELETE'});
-  const d = await res.json();
+  if(!await confirmDialog('Permanently delete this mission, its recording and its detection photos? This cannot be undone.',
+                          { confirmLabel:'Delete', danger:true })) return;
+  const d = await apiJson(`/api/missions/${id}`, {method:'DELETE'});
   if(d.success){
     if(d.files_failed && d.files_failed.length){
-      alert(`Mission deleted, but ${d.files_failed.length} file(s) could not be removed ` +
-            `(probably open in another program):\n${d.files_failed.join('\n')}`);
+      // Shown after the reload below, which would otherwise wipe it at once.
+      showToastAfterReload(`Mission deleted, but ${d.files_failed.length} file(s) could not be removed ` +
+            `(probably open in another program):\n${d.files_failed.join('\n')}`, 'error');
     }
     location.reload();
   }
-  else alert(d.error);
+  else showToast(d.error, 'error');
 }
 </script>
 {% endblock %}

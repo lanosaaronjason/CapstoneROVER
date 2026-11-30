@@ -70,12 +70,12 @@
             <div class="battery-fill" style="width:{{ battery.level }}%"></div>
           </div>
           {{ '%.1f'|format(battery.level) }}%
-          <div class="rover-stat-caveat" style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">
+          <div class="rover-stat-caveat">
             reported {{ battery.at[11:16] }}
           </div>
           {% else %}
           —
-          <div class="rover-stat-caveat" style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">
+          <div class="rover-stat-caveat">
             No live battery reading
           </div>
           {% endif %}
@@ -91,7 +91,14 @@
       </div>
       <div class="rover-stat">
         <div class="rover-stat-label">Detection Model</div>
-        <div class="rover-stat-value" style="color:#22c55e;">best.pt (YOLO11n, Person Detection)</div>
+        {# From what yolo.py loaded at startup (web_routes.dashboard). #}
+        {% if model.available %}
+        <div class="rover-stat-value ok">{{ model.file }} · {{ model.mode }} model</div>
+        {% if model.classes %}<div class="rover-stat-caveat">Classes: {{ model.classes }}</div>{% endif %}
+        {% else %}
+        <div class="rover-stat-value bad">Not loaded</div>
+        <div class="rover-stat-caveat">{{ model.file }} could not be loaded — detection is off</div>
+        {% endif %}
       </div>
     </div>
     {% if rover and rover.Status == 'Idle' %}
@@ -106,6 +113,7 @@
       <a href="{{ url_for('missions') }}" class="link-small">View All →</a>
     </div>
     {% if recent_missions %}
+    <div class="table-wrap">
     <table class="data-table">
       <thead>
         <tr><th>#</th><th>Location</th><th>Start</th><th>Status</th><th>Action</th></tr>
@@ -114,7 +122,7 @@
         {% for m in recent_missions %}
         <tr>
           <td class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</td>
-          <td>{{ m.Location }}</td>
+          <td class="cell-truncate" title="{{ m.Location }}">{{ m.Location }}</td>
           <td class="mono">{{ m.StartTime[:16] }}</td>
           <td><span class="badge {% if m.Status=='Active' %}badge-green{% else %}badge-gray{% endif %}">{{ m.Status }}</span></td>
           <td>
@@ -128,6 +136,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% else %}
     <div class="empty-state">No missions yet. <a href="{{ url_for('missions') }}">Start one →</a></div>
     {% endif %}
@@ -157,7 +166,9 @@
           <div class="alert-type">{{ a.SensorType }} Alert</div>
           <div class="alert-detail">Value: {{ a.Value }}</div>
         </div>
-        <div class="alert-time mono">{{ a.Timestamp[11:16] }}</div>
+        {# Time only for today's alerts; older ones also show the date, or a
+           week-old alert read as if it had just happened. #}
+        <div class="alert-time mono" title="{{ a.Timestamp }}">{{ a.Timestamp[11:16] if a.Timestamp[:10] == today else a.Timestamp[:16]|replace('T', ' ') }}</div>
       </div>
       {% endfor %}
     </div>

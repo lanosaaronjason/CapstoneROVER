@@ -1,0 +1,64 @@
+{# Search / filter bar and page links for the Missions and Reports lists.
+   `f` comes from web_routes._mission_list(). The filters live in the URL
+   (a plain GET form), so Back, reload and shared links keep the search. #}
+
+{% macro filter_bar(endpoint, f, placeholder, statuses=none, found_filter=false) -%}
+<form class="list-filters" method="get" action="{{ url_for(endpoint) }}" role="search">
+  <div class="filter-search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input type="search" name="q" value="{{ f.q }}" class="form-input" maxlength="100"
+           placeholder="{{ placeholder }}" aria-label="Search">
+  </div>
+  {% if statuses %}
+  <select name="status" class="form-input" aria-label="Status" onchange="this.form.requestSubmit()">
+    <option value="">All statuses</option>
+    {% for s in statuses %}<option value="{{ s }}"{% if f.status == s %} selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  {% endif %}
+  {% if found_filter %}
+  <select name="found" class="form-input" aria-label="Detections" onchange="this.form.requestSubmit()">
+    <option value="">Any result</option>
+    <option value="yes"{% if f.found == 'yes' %} selected{% endif %}>With detections</option>
+    <option value="no"{% if f.found == 'no' %} selected{% endif %}>No detections</option>
+  </select>
+  {% endif %}
+  {# Dates apply on Search / Enter, not on change: typing a year digit by
+     digit fires a change for every intermediate (valid) date. #}
+  <label class="filter-date">From <input type="date" name="from" value="{{ f['from'] }}" class="form-input"></label>
+  <label class="filter-date">To <input type="date" name="to" value="{{ f['to'] }}" class="form-input"></label>
+  <select name="sort" class="form-input" aria-label="Sort" onchange="this.form.requestSubmit()">
+    <option value="newest"{% if f.sort == 'newest' %} selected{% endif %}>Newest first</option>
+    <option value="oldest"{% if f.sort == 'oldest' %} selected{% endif %}>Oldest first</option>
+  </select>
+  <button type="submit" class="btn-primary btn-sm">Search</button>
+  {% if f.filtered %}<a class="btn-outline btn-sm" href="{{ url_for(endpoint) }}">Clear</a>{% endif %}
+</form>
+{%- endmacro %}
+
+{% macro summary(f, noun) -%}
+<div class="list-summary">
+  {% if f.total %}Showing {{ f.first }}–{{ f.last }} of {{ '{:,}'.format(f.total) }} {{ noun }}{% if f.filtered %} matching the filters{% endif %}
+  {% else %}No {{ noun }}{% if f.filtered %} match the filters{% endif %}{% endif %}
+</div>
+{%- endmacro %}
+
+{# Prev · 1 … 4 5 [6] 7 8 … 50 · Next #}
+{% macro pagination(endpoint, f) -%}
+{% if f.pages > 1 %}
+<nav class="pagination" aria-label="Pages">
+  {% if f.page > 1 %}<a class="page-link" href="{{ url_for(endpoint, page=f.page - 1, **f.args) }}" rel="prev">‹ Prev</a>
+  {% else %}<span class="page-link disabled">‹ Prev</span>{% endif %}
+  {% set ns = namespace(last=0) %}
+  {% for n in range(1, f.pages + 1) %}
+    {% if n == 1 or n == f.pages or (n >= f.page - 2 and n <= f.page + 2) %}
+      {% if n - ns.last > 1 %}<span class="page-gap">…</span>{% endif %}
+      {% if n == f.page %}<span class="page-link current" aria-current="page">{{ n }}</span>
+      {% else %}<a class="page-link" href="{{ url_for(endpoint, page=n, **f.args) }}">{{ n }}</a>{% endif %}
+      {% set ns.last = n %}
+    {% endif %}
+  {% endfor %}
+  {% if f.page < f.pages %}<a class="page-link" href="{{ url_for(endpoint, page=f.page + 1, **f.args) }}" rel="next">Next ›</a>
+  {% else %}<span class="page-link disabled">Next ›</span>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}

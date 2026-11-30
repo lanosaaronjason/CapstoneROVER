@@ -6,13 +6,14 @@
 <div class="admin-page">
   <div class="missions-toolbar">
     <h2>Operator Accounts</h2>
-    <button class="btn-primary" onclick="document.getElementById('addModal').style.display='flex'">
+    <button class="btn-primary" onclick="openModal('addModal')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       Add Operator
     </button>
   </div>
 
   <div class="section-card">
+    <div class="table-wrap">
     <table class="data-table">
       <thead>
         <tr><th>ID</th><th>Name</th><th>Role</th><th>Actions</th></tr>
@@ -35,26 +36,29 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
   </div>
 </div>
 
 <div class="modal-overlay" id="addModal" style="display:none">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
     <div class="modal-header">
-      <h3>Add Operator</h3>
-      <button class="modal-close" onclick="document.getElementById('addModal').style.display='none'">✕</button>
+      <h3 id="addModalTitle">Add Operator</h3>
+      <button class="modal-close" onclick="closeModal('addModal')" aria-label="Close">✕</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label>Username</label>
-        <input type="text" id="newName" class="form-input" placeholder="Full name"/>
+        {# The login form looks accounts up by this exact name, so ask for
+           what the operator will type to sign in, not a "full name". #}
+        <label for="newName">Username</label>
+        <input type="text" id="newName" class="form-input" placeholder="Name used to log in" autocomplete="off"/>
       </div>
       <div class="form-group">
-        <label>Password</label>
+        <label for="newPass">Password</label>
         <input type="password" id="newPass" class="form-input" placeholder="At least 8 characters" autocomplete="new-password"/>
       </div>
       <div class="form-group">
-        <label>Role</label>
+        <label for="newRole">Role</label>
         <select id="newRole" class="form-input">
           <option value="Operator">Operator</option>
           <option value="Admin">Admin</option>
@@ -62,25 +66,25 @@
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-outline" onclick="document.getElementById('addModal').style.display='none'">Cancel</button>
+      <button class="btn-outline" onclick="closeModal('addModal')">Cancel</button>
       <button class="btn-primary" onclick="addOp()">Create Account</button>
     </div>
   </div>
 </div>
 
 <div class="modal-overlay" id="resetPwModal" style="display:none">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="resetPwTitle">
     <div class="modal-header">
-      <h3>Reset Password — <span id="resetPwName"></span></h3>
-      <button class="modal-close" onclick="closeResetPw()">✕</button>
+      <h3 id="resetPwTitle">Reset Password — <span id="resetPwName"></span></h3>
+      <button class="modal-close" onclick="closeResetPw()" aria-label="Close">✕</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label>New Password</label>
+        <label for="resetPw1">New Password</label>
         <input type="password" id="resetPw1" class="form-input" placeholder="At least 8 characters" autocomplete="new-password"/>
       </div>
       <div class="form-group">
-        <label>Confirm Password</label>
+        <label for="resetPw2">Confirm Password</label>
         <input type="password" id="resetPw2" class="form-input" autocomplete="new-password"/>
       </div>
     </div>
@@ -94,18 +98,23 @@
 
 {% block scripts %}
 <script>
+// Same minimum the server enforces (web_routes._password_problem); checked
+// here too so a short password is caught before the round trip. Account
+// creation used to skip this check and only password reset had it.
+const MIN_PASSWORD = 8;
+
 async function addOp(){
   const name = document.getElementById('newName').value.trim();
   const password = document.getElementById('newPass').value;
   const role = document.getElementById('newRole').value;
-  if(!name || !password){ alert('Fill all fields'); return; }
-  const res = await fetch('/api/admin/operators', {
+  if(!name || !password){ showToast('Enter a username and a password.', 'error'); return; }
+  if(password.length < MIN_PASSWORD){ showToast(`Password must be at least ${MIN_PASSWORD} characters.`, 'error'); return; }
+  const d = await apiJson('/api/admin/operators', {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({name, password, role})
   });
-  const d = await res.json();
   if(d.success) location.reload();
-  else alert(d.error);
+  else showToast(d.error, 'error');
 }
 let resetPwId = null;
 function openResetPw(id, name){
@@ -113,31 +122,30 @@ function openResetPw(id, name){
   document.getElementById('resetPwName').textContent = name;
   document.getElementById('resetPw1').value = '';
   document.getElementById('resetPw2').value = '';
-  document.getElementById('resetPwModal').style.display = 'flex';
+  openModal('resetPwModal');
 }
 function closeResetPw(){
-  document.getElementById('resetPwModal').style.display = 'none';
+  closeModal('resetPwModal');
   resetPwId = null;
 }
 async function submitResetPw(){
   const pw1 = document.getElementById('resetPw1').value;
   const pw2 = document.getElementById('resetPw2').value;
-  if(pw1.length < 8){ alert('Password must be at least 8 characters.'); return; }
-  if(pw1 !== pw2){ alert('Passwords do not match.'); return; }
-  const res = await fetch(`/api/admin/operators/${resetPwId}/password`, {
+  if(pw1.length < MIN_PASSWORD){ showToast(`Password must be at least ${MIN_PASSWORD} characters.`, 'error'); return; }
+  if(pw1 !== pw2){ showToast('Passwords do not match.', 'error'); return; }
+  const d = await apiJson(`/api/admin/operators/${resetPwId}/password`, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({password: pw1})
   });
-  const d = await res.json();
-  if(d.success){ closeResetPw(); alert('Password updated.'); }
-  else alert(d.error);
+  if(d.success){ closeResetPw(); showToast('Password updated.', 'success'); }
+  else showToast(d.error, 'error');
 }
 async function deleteOp(id, name){
-  if(!confirm(`Remove operator "${name}"?`)) return;
-  const res = await fetch(`/api/admin/operators/${id}`, {method:'DELETE'});
-  const d = await res.json();
+  if(!await confirmDialog(`Remove operator "${name}"? They will no longer be able to log in.`,
+                          { confirmLabel:'Remove', danger:true })) return;
+  const d = await apiJson(`/api/admin/operators/${id}`, {method:'DELETE'});
   if(d.success) location.reload();
-  else alert(d.error);
+  else showToast(d.error, 'error');
 }
 </script>
 {% endblock %}

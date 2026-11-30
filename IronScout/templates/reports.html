@@ -2,27 +2,57 @@
 {% block title %}Reports{% endblock %}
 {% block page_title %}Mission Reports{% endblock %}
 
+{% import "_list_controls.html" as lc %}
+
+{# 45s · 12m 05s · 1h 02m #}
+{% macro duration(s) -%}
+{%- if s is none or s < 0 -%}—
+{%- elif s >= 3600 -%}{{ s // 3600 }}h {{ '%02d'|format((s % 3600) // 60) }}m
+{%- elif s >= 60 -%}{{ s // 60 }}m {{ '%02d'|format(s % 60) }}s
+{%- else -%}{{ s }}s{%- endif -%}
+{%- endmacro %}
+
 {% block content %}
 <div class="reports-page">
   <div class="section-card">
     <div class="card-header">
       <h3>All Mission Reports</h3>
     </div>
+    {% if missions or f.filtered %}
+    {{ lc.filter_bar('reports', f, 'Search location, rover or mission ID (e.g. M-012)', found_filter=true) }}
+    {{ lc.summary(f, 'reports') }}
+    {% endif %}
     {% if missions %}
     <div class="report-cards">
       {% for m in missions %}
       <div class="report-card">
+        {# What the mission found, at a glance — the "Completed" badge every
+           card used to carry said nothing (this page lists completed only). #}
         <div class="report-card-header">
           <span class="mono">M-{{ '%03d'|format(m.Mission_ID) }}</span>
-          <span class="badge badge-gray">{{ m.Status }}</span>
+          <span class="mono report-card-duration" title="Duration">{{ duration(m.DurationS) }}</span>
         </div>
-        <div class="report-card-location">{{ m.Location }}</div>
+        <div class="report-card-location" title="{{ m.Location }}">{{ m.Location }}</div>
         <div class="report-card-meta">
           <span class="mono">{{ m.StartTime[:16] }}</span>
         </div>
-        <button class="btn-outline full-width" onclick="viewReport({{ m.Mission_ID }})">View Full Report</button>
+        <div class="report-card-stats">
+          {% if m.DetectionCount %}
+          {% if m.PersonCount %}<span class="badge badge-green">{{ m.PersonCount }} person{{ '' if m.PersonCount == 1 else 's' }}</span>{% endif %}
+          <span class="badge badge-gray">{{ m.DetectionCount }} detection{{ '' if m.DetectionCount == 1 else 's' }}</span>
+          {% else %}
+          <span class="badge badge-gray">No detections</span>
+          {% endif %}
+        </div>
+        <button class="btn-outline full-width" onclick="openReport({{ m.Mission_ID }})">View Full Report</button>
       </div>
       {% endfor %}
+    </div>
+    {{ lc.pagination('reports', f) }}
+    {% elif f.filtered %}
+    <div class="empty-state large">
+      <p>No reports match these filters.</p>
+      <a class="btn-outline" href="{{ url_for('reports') }}">Clear filters</a>
     </div>
     {% else %}
     <div class="empty-state large">No completed missions to report.</div>
@@ -31,10 +61,10 @@
 </div>
 
 <div class="modal-overlay" id="reportModal" style="display:none">
-  <div class="modal modal-large">
+  <div class="modal modal-large" role="dialog" aria-modal="true" aria-labelledby="reportModalTitle">
     <div class="modal-header">
-      <h3>Mission Report</h3>
-      <button class="modal-close" onclick="document.getElementById('reportModal').style.display='none'">✕</button>
+      <h3 id="reportModalTitle">Mission Report</h3>
+      <button class="modal-close" onclick="closeModal('reportModal')" aria-label="Close">✕</button>
     </div>
     <div class="modal-body" id="reportContent">Loading…</div>
   </div>
@@ -43,14 +73,8 @@
 
 {% block scripts %}
 <script>
-// The apostrophe must be in the map itself: the character class above
-// matches it, so a missing entry turned every ' into the text "undefined".
-function escapeHtml(value){
-  return String(value ?? '')
-    .replace(/[&<>"']/g, function(ch){
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];
-    });
-}
+// escapeHtml(), apiJson(), openModal()/closeModal(), detectionColor(),
+// detectionBadgeStyle() and fmtTimestamp() come from static/main.js.
 
 function formatDuration(seconds){
   if(seconds === null || seconds === undefined || Number.isNaN(Number(seconds))){
@@ -103,11 +127,250 @@ function jumpReportVideo(report, offsetSeconds){
   video.play().catch(()=>{});
 }
 
+// ── The open report ───────────────────────────────────────────────────────────
+// R holds what the controls below need: the API data, which detections the
+// type filters currently show (in time order), and which one is selected.
+let R = null;
+let reportSeq = 0;   // a slow response for a report already replaced is dropped
+
+const CATEGORY_ORDER = ['person', 'animal', 'part'];          // also marker colour priority
+const CATEGORY_LABEL = { person:'Persons', animal:'Animals', part:'Parts' };
+
+// Screenshot cards, one per detection. data-det is the detection's index in
+// the report; the timeline marker map and the step buttons use the same number.
+function detectionCardsHtml(detections, videoUrl, recDuration){
+  return detections.map((p, index) => {
+    const outside = videoUrl && !isInFootage(p, recDuration);
+    const when = fmtTimestamp(p.Timestamp);
+    const tip = outside ? `${when} — happened while the video was not recording` : when;
+    return `
+    <button type="button" class="report-detection-card${outside ? ' outside-recording' : ''}"
+            data-det="${index}"
+            data-seek="${outside ? '' : escapeHtml(p.offset_seconds)}"
+            title="${escapeHtml(tip)}">
+      ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" alt="Detection screenshot ${index + 1}" loading="lazy">` : `<div class="report-detection-thumb-empty">No screenshot</div>`}
+      <div class="report-detection-body">
+        <div class="report-detection-top">
+          <span class="mono">${outside ? 'Not recorded' : escapeHtml(p.offset_label || '—')}</span>
+          <span class="badge" style="${detectionBadgeStyle(p.Category)}">${(parseFloat(p.ConfidenceScore||0)*100).toFixed(1)}%</span>
+        </div>
+        <div class="report-detection-caption">${escapeHtml(p.DetectedObject || 'object')} · ${escapeHtml(when.slice(11, 19))}</div>
+      </div>
+    </button>`;
+  }).join('');
+}
+
+// Type filters + step buttons, above the screenshots.
+function detectionToolbarHtml(detections, outsideCount, hasVideo){
+  const counts = {};
+  detections.forEach(p => { const c = p.Category || 'other'; counts[c] = (counts[c] || 0) + 1; });
+  const cats = Object.keys(counts).sort((a, b) =>
+    (CATEGORY_ORDER.indexOf(a) + 1 || 99) - (CATEGORY_ORDER.indexOf(b) + 1 || 99));
+  return `
+    <div class="det-toolbar">
+      <div class="det-filters" role="group" aria-label="Show detection types">
+        ${cats.length > 1 ? cats.map(c => `
+          <button type="button" class="det-chip" data-cat="${escapeHtml(c)}" aria-pressed="true"
+                  style="--chip:${detectionColor(c)}" title="Show or hide ${escapeHtml(CATEGORY_LABEL[c] || c)}">
+            ${escapeHtml(CATEGORY_LABEL[c] || c)} <span class="det-chip-n">${counts[c]}</span>
+          </button>`).join('') : ''}
+        ${hasVideo && outsideCount ? `
+          <label class="det-check" title="Hide detections that happened while the video was not recording">
+            <input type="checkbox" id="detInRecOnly"> In recording only
+          </label>` : ''}
+      </div>
+      <div class="det-step">
+        <button type="button" class="btn-outline btn-sm" id="detPrev" title="Previous detection (←)" aria-label="Previous detection">‹</button>
+        <span class="det-pos mono" id="detPos" aria-live="polite"></span>
+        <button type="button" class="btn-outline btn-sm" id="detNext" title="Next detection (→)" aria-label="Next detection">›</button>
+      </div>
+    </div>`;
+}
+
+// Which detections pass the type filters, in report (time) order.
+function applyDetectionFilter(){
+  if(!R) return;
+  const cats = new Set(Array.from(document.querySelectorAll('#reportContent .det-chip'))
+    .filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.cat));
+  const anyChips = document.querySelector('#reportContent .det-chip') !== null;
+  const recOnly = document.getElementById('detInRecOnly')?.checked;
+  R.visible = [];
+  R.detections.forEach((p, i) => {
+    const show = (!anyChips || cats.has(p.Category || 'other'))
+              && !(recOnly && !isInFootage(p, R.recDuration));
+    const card = R.cards[i];
+    if(card) card.hidden = !show;
+    if(show) R.visible.push(i);
+  });
+  const title = document.getElementById('detCountTitle');
+  if(title){
+    title.textContent = R.visible.length === R.detections.length
+      ? `Detection Screenshots (${R.detections.length})`
+      : `Detection Screenshots (${R.visible.length} of ${R.detections.length})`;
+  }
+  if(R.selected != null && !R.visible.includes(R.selected)) R.selected = null;
+  buildMarkers();
+  selectDetection(R.selected, false);
+}
+
+// ── Timeline markers ─────────────────────────────────────────────────────────
+// One marker per detection overlapped into a solid bar on busy missions
+// (M-174: 394 markers, 14 px each, on a ~600 px line) and none could be
+// clicked on its own. The line is now cut into equal slots MARKER_SLOT_PX
+// wide (wider than a count bubble), and each slot that holds detections gets
+// one marker in its middle showing how many it holds. Slots never overlap,
+// so neither can markers. Clicking one jumps to its first detection, and
+// Prev/Next then steps through the rest.
+const MARKER_SLOT_PX = 28;
+
+function markerFraction(p, duration){
+  return isLegacyTimeline(R.d) ? p.offset_seconds / Number(R.d.mission_duration_hint)
+                               : p.offset_seconds / duration;
+}
+
+function buildMarkers(){
+  const timeline = document.getElementById('detectionTimeline');
+  const video = document.getElementById('missionVideo');
+  if(!R || !timeline || !video) return;
+  timeline.querySelectorAll('.report-marker').forEach(el => el.remove());
+  R.markerByDet = new Map();
+  const duration = Number.isFinite(video.duration) && video.duration > 0
+    ? video.duration : Number(R.recDuration || R.d.mission_duration_hint || 0);
+  const label = document.getElementById('videoDurationLabel');
+  if(label) label.textContent = formatDuration(duration);
+  if(!duration) return;
+
+  const points = R.visible
+    .filter(i => isInFootage(R.detections[i], R.recDuration))
+    .map(i => ({ i, x: Math.min(98.5, Math.max(1.5, markerFraction(R.detections[i], duration) * 100)) }))
+    .sort((a, b) => a.x - b.x);
+  // Slots span the usable 1.5%–98.5% of the line and divide it exactly, so
+  // the last slot's marker does not hang off the end.
+  const usablePx = (timeline.clientWidth || 600) * 0.97;
+  const nSlots = Math.max(1, Math.floor(usablePx / MARKER_SLOT_PX));
+  const slotPct = 97 / nSlots;
+  const slots = new Map();
+  points.forEach(pt => {
+    const k = Math.min(nSlots - 1, Math.floor((pt.x - 1.5) / slotPct));
+    if(!slots.has(k)) slots.set(k, []);
+    slots.get(k).push(pt);
+  });
+  const groups = Array.from(slots.keys()).sort((a, b) => a - b)
+    .map(k => Object.assign(slots.get(k), { center: 1.5 + (k + 0.5) * slotPct }));
+
+  const meta = document.getElementById('markerCount');
+  if(meta) meta.textContent = `${points.length} marker${points.length === 1 ? '' : 's'}`;
+
+  groups.forEach(g => {
+    const dets = g.map(pt => pt.i);
+    const first = R.detections[dets[0]];
+    const last  = R.detections[dets[dets.length - 1]];
+    const cat = CATEGORY_ORDER.find(c => dets.some(i => R.detections[i].Category === c)) || first.Category;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'report-marker' + (dets.length > 1 ? ' cluster' : '');
+    // A group sits mid-slot. A lone detection sits at its exact time, but at
+    // least 7 px inside its slot so it cannot touch a neighbour's bubble.
+    const pad = 7 / usablePx * 97;
+    el.style.left = dets.length > 1 ? `${g.center}%`
+      : `${Math.min(g.center + slotPct / 2 - pad, Math.max(g.center - slotPct / 2 + pad, g[0].x))}%`;
+    el.style.background = detectionColor(cat);
+    if(dets.length > 1){
+      el.textContent = dets.length > 99 ? '99+' : String(dets.length);
+      el.title = `${dets.length} detections, ${first.offset_label} – ${last.offset_label}`;
+      el.setAttribute('aria-label', `${dets.length} detections from ${first.offset_label} to ${last.offset_label}; jump to the first`);
+    } else {
+      el.title = `${first.DetectedObject || 'Detection'} at ${first.offset_label}`;
+      el.setAttribute('aria-label', `Jump to ${first.DetectedObject || 'detection'} at ${first.offset_label}`);
+    }
+    el.addEventListener('click', () => {
+      selectDetection(dets[0], true);
+      jumpReportVideo(R.d, first.offset_seconds);
+    });
+    dets.forEach(i => R.markerByDet.set(i, el));
+    timeline.appendChild(el);
+  });
+}
+
+// ── Selection + stepping ─────────────────────────────────────────────────────
+// Highlight one detection — its screenshot and its marker — so the operator
+// can see which one the video is showing. With reveal, the card is also
+// scrolled into view (marker clicks and Prev/Next).
+function selectDetection(det, reveal){
+  if(!R) return;
+  R.selected = det == null ? null : Number(det);
+  document.querySelectorAll('#reportContent .selected').forEach(el => el.classList.remove('selected'));
+  const pos = document.getElementById('detPos');
+  if(pos){
+    const at = R.visible.indexOf(R.selected);
+    pos.textContent = `${at < 0 ? '–' : at + 1} / ${R.visible.length}`;
+  }
+  if(R.selected == null) return;
+  const marker = R.markerByDet.get(R.selected);
+  if(marker) marker.classList.add('selected');
+  const card = R.cards[R.selected];
+  if(!card) return;
+  card.classList.add('selected');
+  if(reveal) revealCard(card);
+}
+
+// Prev/Next and ←/→: move through the detections the filters show, jump the
+// video there (when it was recorded) and bring the screenshot into view.
+function stepDetection(delta){
+  if(!R || !R.visible.length) return;
+  const at = R.visible.indexOf(R.selected);
+  const next = at < 0 ? (delta > 0 ? 0 : R.visible.length - 1)
+                      : Math.min(R.visible.length - 1, Math.max(0, at + delta));
+  const det = R.visible[next];
+  selectDetection(det, true);
+  const p = R.detections[det];
+  if(R.videoUrl && isInFootage(p, R.recDuration)) jumpReportVideo(R.d, p.offset_seconds);
+}
+
+// Scroll a card into view without moving the video. Beside the video, only
+// the screenshot panel scrolls (card centred in it). On phones the panel
+// sits under the pinned video, so the report scrolls and the card lands just
+// below the video instead of hidden behind it.
+function revealCard(card){
+  const list = card.closest('.report-side-list');
+  const r = card.getBoundingClientRect();
+  if(list && getComputedStyle(list).overflowY === 'auto'){
+    const lr = list.getBoundingClientRect();
+    list.scrollTo({ top: list.scrollTop + (r.top - lr.top) - (list.clientHeight - r.height) / 2, behavior: 'smooth' });
+    return;
+  }
+  const body = document.getElementById('reportContent');
+  const wrap = document.querySelector('#reportContent .report-video-wrap');
+  const topEdge = wrap ? wrap.getBoundingClientRect().bottom : body.getBoundingClientRect().top;
+  body.scrollTo({ top: body.scrollTop + (r.top - topEdge) - 12, behavior: 'smooth' });
+}
+
+document.addEventListener('keydown', (e) => {
+  if(e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if(!R || e.altKey || e.ctrlKey || e.metaKey) return;
+  const modal = document.getElementById('reportModal');
+  if(getComputedStyle(modal).display === 'none' || topOpenModal() !== modal) return;
+  if(e.target.closest && e.target.closest('input, select, textarea')) return;
+  // Also stops the focused video's own ±5 s arrow-key seek: the arrows step
+  // detections everywhere in the report.
+  e.preventDefault();
+  stepDetection(e.key === 'ArrowRight' ? 1 : -1);
+});
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if(R) { buildMarkers(); selectDetection(R.selected, false); } }, 150);
+});
+
+// ── Open / render a report ───────────────────────────────────────────────────
 async function viewReport(id){
-  document.getElementById('reportModal').style.display='flex';
-  document.getElementById('reportContent').innerHTML = '<div style="text-align:center;padding:2rem">Loading report…</div>';
-  const res = await fetch(`/api/missions/${id}/report`);
-  const d   = await res.json();
+  const seq = ++reportSeq;
+  R = null;
+  openModal('reportModal');
+  document.getElementById('reportContent').innerHTML = '<div class="report-loading">Loading report…</div>';
+  const d = await apiJson(`/api/missions/${id}/report`);
+  if(seq !== reportSeq) return;              // another report was opened meanwhile
   if(d.error){ document.getElementById('reportContent').innerHTML = `<p>Error: ${escapeHtml(d.error)}</p>`; return; }
   const m = d.mission;
   const detections = d.detections || [];
@@ -115,44 +378,41 @@ async function viewReport(id){
   // The file's own length (from its sidecar) beats the mission's length:
   // the video starts when the stream comes up, often well after StartTime.
   const recDuration = d.recording_duration ?? null;
-  const inFootage = detections.filter(p => isInFootage(p, recDuration));
-  const outsideCount = detections.length - inFootage.length;
+  const outsideCount = videoUrl ? detections.filter(p => !isInFootage(p, recDuration)).length : 0;
+  const alerts = d.sensor_logs || [];        // the API already returns alert rows only
+
+  const gallery = detections.length ? `
+    ${detectionToolbarHtml(detections, outsideCount, !!videoUrl)}
+    <div class="report-detection-gallery${videoUrl ? ' report-side-list' : ''}">
+      ${detectionCardsHtml(detections, videoUrl, recDuration)}
+    </div>` : `
+    <div class="empty-state">Nothing was detected during this mission.</div>`;
 
   document.getElementById('reportContent').innerHTML = `
     ${videoUrl ? `
     <div class="report-section">
       <h4>Mission Recording</h4>
+      <div class="report-timeline-note">Detection markers are positioned along the saved mission video timeline; nearby detections share one marker showing how many it holds. Use ‹ › or the ← → keys to step through them.${
+            outsideCount ? ` ${outsideCount} detection${outsideCount === 1 ? '' : 's'} happened while the video was not recording and ${outsideCount === 1 ? 'has' : 'have'} no marker.` : ''
+          }${
+            isLegacyTimeline(d) ? ' This is an older recording without timing data, so marker positions are approximate.' : ''
+          }</div>
       <div class="report-media-grid">
         <div class="report-video-wrap">
           <video id="missionVideo" class="report-video" controls preload="metadata" src="${escapeHtml(videoUrl)}"></video>
           <div class="report-timeline" id="detectionTimeline">
             <div class="report-timeline-track"></div>
-            ${inFootage.map((p, index) => `
-              <button type="button"
-                      class="report-marker"
-                      data-offset="${escapeHtml(p.offset_seconds)}"
-                      aria-label="Jump to detection ${index + 1} at ${escapeHtml(p.offset_label)}"
-                      title="Detection at ${escapeHtml(p.offset_label)}"></button>
-            `).join('')}
           </div>
-          <div class="report-timeline-note">Detection markers are positioned along the saved mission video timeline.${
-            outsideCount ? ` ${outsideCount} detection${outsideCount === 1 ? '' : 's'} happened while the video was not recording and ${outsideCount === 1 ? 'has' : 'have'} no marker.` : ''
-          }${
-            isLegacyTimeline(d) ? ' This is an older recording without timing data, so marker positions are approximate.' : ''
-          }</div>
+          <div class="report-video-meta">
+            <span>${escapeHtml(videoUrl.split('/').pop())}</span>
+            <span class="mono" id="videoDurationLabel" title="Estimated duration">${formatDuration(recDuration ?? d.mission_duration_hint)}</span>
+            <span id="markerCount"></span>
+          </div>
         </div>
-        <div class="report-video-summary">
-          <div class="report-summary-item">
-            <span class="report-summary-label">Recording</span>
-            <span class="report-summary-value">${escapeHtml(videoUrl.split('/').pop())}</span>
-          </div>
-          <div class="report-summary-item">
-            <span class="report-summary-label">Estimated duration</span>
-            <span class="report-summary-value mono" id="videoDurationLabel">${formatDuration(recDuration ?? d.mission_duration_hint)}</span>
-          </div>
-          <div class="report-summary-item">
-            <span class="report-summary-label">Detection markers</span>
-            <span class="badge badge-green">${inFootage.length}</span>
+        <div class="report-side">
+          <div class="report-side-inner">
+            <div class="report-side-title" id="detCountTitle">Detection Screenshots (${detections.length})</div>
+            ${gallery}
           </div>
         </div>
       </div>
@@ -167,95 +427,102 @@ async function viewReport(id){
         <div><label>Mission ID</label><span class="mono">M-${String(m.Mission_ID).padStart(3,'0')}</span></div>
         <div><label>Location</label><span>${escapeHtml(m.Location)}</span></div>
         <div><label>Rover</label><span>${escapeHtml(m.RoverName || '—')}</span></div>
-        <div><label>Start</label><span class="mono">${escapeHtml(m.StartTime)}</span></div>
-        <div><label>End</label><span class="mono">${escapeHtml(m.EndTime || '—')}</span></div>
-        <div><label>Persons Detected</label><span class="badge badge-green">${d.total_detections}</span></div>
+        <div><label>Start</label><span class="mono">${escapeHtml(fmtTimestamp(m.StartTime))}</span></div>
+        <div><label>End</label><span class="mono">${escapeHtml(fmtTimestamp(m.EndTime))}</span></div>
+        <div><label>Detections</label><span class="badge badge-green">${d.total_detections}</span></div>
         <div><label>Sensor Alerts</label><span class="badge badge-red">${d.total_alerts}</span></div>
       </div>
     </div>
 
-    ${d.detections.length ? `
+    ${videoUrl ? '' : `
     <div class="report-section">
-      <h4>Detection Screenshots (${d.detections.length})</h4>
-      <div class="report-detection-gallery">
-        ${d.detections.map((p, index) => {
-          const outside = videoUrl && !isInFootage(p, recDuration);
-          return `
-          <button type="button" class="report-detection-card${outside ? ' outside-recording' : ''}"
-                  data-seek="${outside ? '' : escapeHtml(p.offset_seconds)}"
-                  ${outside ? 'title="This detection happened while the video was not recording"' : ''}>
-            ${p.image_url ? `<img src="${escapeHtml(p.image_url)}" alt="Detection screenshot ${index + 1}">` : `<div class="report-detection-thumb-empty">No screenshot</div>`}
-            <div class="report-detection-body">
-              <div class="report-detection-top">
-                <span class="mono">${outside ? 'Not in recording' : escapeHtml(p.offset_label || '—')}</span>
-                <span class="badge badge-green">${(parseFloat(p.ConfidenceScore||0)*100).toFixed(1)}%</span>
-              </div>
-              <div class="report-detection-caption">${escapeHtml(p.DetectedObject || 'person')} detected at ${escapeHtml(p.Timestamp)}</div>
-            </div>
-          </button>`;
-        }).join('')}
-      </div>
-    </div>` : `
-    <div class="report-section">
-      <div class="empty-state">No persons detected during this mission.</div>
+      <h4 id="detCountTitle">Detection Screenshots (${detections.length})</h4>
+      ${gallery}
     </div>`}
 
-    ${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').length ? `
+    ${alerts.length ? `
     <div class="report-section">
-      <h4>Sensor Alerts</h4>
+      <h4>Sensor Alerts (${alerts.length})</h4>
+      <div class="table-wrap report-table-scroll">
       <table class="data-table">
         <thead><tr><th>Timestamp</th><th>Sensor</th><th>Value</th></tr></thead>
-        <tbody>${d.sensor_logs.filter(s=>s.AlertFlag==='Yes').map(s => `
+        <tbody>${alerts.map(s => `
           <tr>
-            <td class="mono">${escapeHtml(s.Timestamp)}</td>
+            <td class="mono">${escapeHtml(fmtTimestamp(s.Timestamp))}</td>
             <td>${escapeHtml(s.SensorType)}</td>
             <td>${escapeHtml(s.Value)}</td>
           </tr>`).join('')}
         </tbody>
       </table>
+      </div>
     </div>` : ''}
   `;
 
-  if(videoUrl){
-    const video = document.getElementById('missionVideo');
-    const durationLabel = document.getElementById('videoDurationLabel');
-    const markers = Array.from(document.querySelectorAll('.report-marker'));
-    const placeMarkers = () => {
-      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number(recDuration || d.mission_duration_hint || 0);
-      if(durationLabel){
-        durationLabel.textContent = formatDuration(duration);
-      }
-      if(!duration || !markers.length){
-        return;
-      }
-      const legacy = isLegacyTimeline(d);
-      markers.forEach(marker => {
-        const offset = Number(marker.dataset.offset);
-        if(Number.isNaN(offset)) return;
-        const fraction = legacy ? offset / Number(d.mission_duration_hint) : offset / duration;
-        marker.style.left = `${Math.min(98.5, Math.max(1.5, fraction * 100))}%`;
-      });
-    };
+  R = { d, detections, videoUrl, recDuration, visible: [], selected: null, markerByDet: new Map(),
+        cards: Array.from(document.querySelectorAll('#reportContent .report-detection-card')) };
 
-    if(video.readyState >= 1){
-      placeMarkers();
-    } else {
-      video.addEventListener('loadedmetadata', placeMarkers, { once: true });
-    }
-
-    markers.forEach(marker => {
-      marker.addEventListener('click', () => jumpReportVideo(d, marker.dataset.offset));
+  R.cards.forEach(card => {
+    card.addEventListener('click', () => {
+      selectDetection(card.dataset.det, false);
+      jumpReportVideo(d, card.dataset.seek);
     });
-
-    document.querySelectorAll('.report-detection-card').forEach(card => {
-      card.addEventListener('click', () => jumpReportVideo(d, card.dataset.seek));
+  });
+  document.querySelectorAll('#reportContent .det-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      chip.setAttribute('aria-pressed', chip.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+      applyDetectionFilter();
     });
+  });
+  document.getElementById('detInRecOnly')?.addEventListener('change', applyDetectionFilter);
+  document.getElementById('detPrev')?.addEventListener('click', () => stepDetection(-1));
+  document.getElementById('detNext')?.addEventListener('click', () => stepDetection(1));
+
+  applyDetectionFilter();
+  const video = document.getElementById('missionVideo');
+  if(video && video.readyState < 1){
+    video.addEventListener('loadedmetadata', () => { if(R && R.d === d){ buildMarkers(); selectDetection(R.selected, false); } }, { once: true });
   }
 }
 
-// Opened from the dashboard's Report button (?mission=<id>): show that
-// mission's report straight away. That button used to land on the bare
-// list, leaving the operator to find the mission again.
+// ── The open report is part of the URL (?mission=<id>) ───────────────────────
+// So Back closes the report instead of leaving the page, Forward reopens it,
+// and a reload or a copied link opens the same report. The dashboard's and
+// Missions page's Report buttons already link here with ?mission=<id>.
+const reportModalEl = document.getElementById('reportModal');
+
+function urlWithMission(id){
+  const u = new URL(window.location.href);
+  if(id) u.searchParams.set('mission', id); else u.searchParams.delete('mission');
+  return u.pathname + u.search;
+}
+
+// From a "View Full Report" button: add a history entry, then open.
+function openReport(id){
+  history.pushState({ report: id }, '', urlWithMission(id));
+  viewReport(id);
+}
+
+let syncingFromHistory = false;
+reportModalEl._onClose = () => {
+  reportSeq++;          // a report still loading must not reopen the modal
+  R = null;
+  if(syncingFromHistory) return;
+  if(history.state && history.state.report) history.back();          // undo our entry
+  else history.replaceState(null, '', urlWithMission(null));          // opened from a link
+};
+
+window.addEventListener('popstate', () => {
+  const id = parseInt(new URLSearchParams(window.location.search).get('mission'), 10);
+  syncingFromHistory = true;
+  try {
+    if(Number.isInteger(id) && id > 0) viewReport(id);
+    else if(getComputedStyle(reportModalEl).display !== 'none') closeModal(reportModalEl);
+  } finally {
+    syncingFromHistory = false;
+  }
+});
+
+// Opened by a link with ?mission=<id> (dashboard, Missions page, a reload).
 (function(){
   const id = parseInt(new URLSearchParams(window.location.search).get('mission'), 10);
   if(Number.isInteger(id) && id > 0) viewReport(id);

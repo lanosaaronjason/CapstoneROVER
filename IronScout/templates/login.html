@@ -7,25 +7,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"/>
 </head>
 <body class="login-body">
-<script>
-// Applied here, immediately after <body> opens, rather than on
-// DOMContentLoaded: the browser has not painted the page yet, so the
-// saved theme is in place for the first frame. Running it at the end of
-// the document instead made every load flash dark before switching to
-// light. Kept inline and tiny on purpose — an external file would be a
-// network round trip in front of first paint.
-// CSS keys off body.light-mode, so document.body must already exist,
-// which is why this sits here and not in <head>.
-(function () {
-  try {
-    if (localStorage.getItem('ironscout-theme') === 'light') {
-      document.body.classList.add('light-mode');
-    }
-  } catch (e) {
-    // Storage unavailable — fall through to the default dark theme.
-  }
-})();
-</script>
+{% include "_theme_init.html" %}
 
   <div class="login-bg">
     <div class="grid-overlay"></div>
@@ -33,21 +15,7 @@
   </div>
 
   <!-- Theme Toggle for Login Page -->
-  <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Toggle dark/light mode" 
-          style="position:fixed; top:20px; right:20px; z-index:999;">
-    <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path id="moonIcon" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" style="display:block"/>
-      <circle id="sunIcon" cx="12" cy="12" r="5" style="display:none"/>
-      <line id="sunLine1" x1="12" y1="1" x2="12" y2="3" style="display:none"/>
-      <line id="sunLine2" x1="12" y1="21" x2="12" y2="23" style="display:none"/>
-      <line id="sunLine3" x1="4.22" y1="4.22" x2="5.64" y2="5.64" style="display:none"/>
-      <line id="sunLine4" x1="18.36" y1="18.36" x2="19.78" y2="19.78" style="display:none"/>
-      <line id="sunLine5" x1="1" y1="12" x2="3" y2="12" style="display:none"/>
-      <line id="sunLine6" x1="21" y1="12" x2="23" y2="12" style="display:none"/>
-      <line id="sunLine7" x1="4.22" y1="19.78" x2="5.64" y2="18.36" style="display:none"/>
-      <line id="sunLine8" x1="18.36" y1="5.64" x2="19.78" y2="4.22" style="display:none"/>
-    </svg>
-  </button>
+  {% with extra_class="login-theme-toggle" %}{% include "_theme_toggle.html" %}{% endwith %}
 
   <div class="login-container">
     <div class="login-brand">

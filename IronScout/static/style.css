@@ -1,4 +1,10 @@
-/* ─── IronScout CSS — Multi-Theme Support ──────────────────────────────────── */
+/* ─── IronScout CSS ─────────────────────────────────────────────────────────
+   Order: tokens (dark + light) → base → animations → app shell (sidebar,
+   top bar, theme toggle) → shared components → one section per page →
+   responsive overrides → Monitor phone layout. Page sections only style
+   their own page; anything used on several pages is a component. ── */
+
+/* ═══ TOKENS ════════════════════════════════════════════════════════════════════ */
 
 /* ─── DARK MODE (Default) ──────────────────────────────────────────────────── */
 :root {
@@ -13,7 +19,7 @@
   --accent-hover:  #ff6020;
   --text-primary:  #e8ecf0;
   --text-secondary:#8b95a8;
-  --text-muted:    #4a5568;
+  --text-muted:    #7e889d;   /* was #4a5568: ~2.2:1 on cards, now ~4.5:1 */
   --green:         #22c55e;
   --green-dim:     rgba(34,197,94,0.15);
   --blue:          #3b82f6;
@@ -26,8 +32,11 @@
   --radius:        8px;
   --radius-sm:     5px;
   --shadow:        0 4px 24px rgba(0,0,0,0.4);
-  --font:          'Inter', system-ui, sans-serif;
-  --mono:          'JetBrains Mono', monospace;
+  /* System fonts only: the rover runs on a hotspot with no internet, so no
+     web fonts. 'Inter'/'JetBrains Mono' used to be listed here but were
+     never loaded, so the fallbacks were what everyone saw anyway. */
+  --font:          system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono:          ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
 /* ─── LIGHT MODE ───────────────────────────────────────────────────────────── */
@@ -42,8 +51,8 @@ body.light-mode {
   --accent-dim:    rgba(255,69,0,0.1);
   --accent-hover:  #ff6020;
   --text-primary:  #1f2937;
-  --text-secondary:#6b7280;
-  --text-muted:    #9ca3af;
+  --text-secondary:#4b5563;   /* was #6b7280: 4.4:1 on cards */
+  --text-muted:    #646b78;   /* was #9ca3af: ~2.3:1 on cards */
   --green:         #10b981;
   --green-dim:     rgba(16,185,129,0.1);
   --blue:          #3b82f6;
@@ -52,28 +61,16 @@ body.light-mode {
   --orange-dim:    rgba(249,115,22,0.1);
   --red:           #ef4444;
   --red-dim:       rgba(239,68,68,0.1);
-  --sidebar-w:     240px;
-  --radius:        8px;
-  --radius-sm:     5px;
   --shadow:        0 4px 24px rgba(0,0,0,0.08);
-  --font:          'Inter', system-ui, sans-serif;
-  --mono:          'JetBrains Mono', monospace;
 }
 
-/* Light mode refinements for login background */
-body.light-mode.login-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  background: radial-gradient(ellipse at 20% 50%, rgba(255,69,0,0.03) 0%, transparent 60%),
-              radial-gradient(ellipse at 80% 20%, rgba(59,130,246,0.02) 0%, transparent 50%),
-              var(--bg-primary);
-  pointer-events: none;
-}
+/* ═══ BASE ══════════════════════════════════════════════════════════════════════ */
 
 * { margin:0; padding:0; box-sizing:border-box; }
 html, body { height:100%; }
+/* The hidden attribute must win over any display rule (e.g. .stream-error's
+   flex), otherwise el.hidden = true would not hide it. */
+[hidden] { display:none !important; }
 
 body {
   font-family: var(--font);
@@ -87,6 +84,24 @@ body {
 a { color: var(--accent); text-decoration: none; }
 a:hover { color: var(--accent-hover); }
 code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6px; border-radius: 3px; font-size: 12px; color: var(--accent); }
+
+/* ═══ ANIMATIONS ════════════════════════════════════════════════════════════════ */
+
+/* ─── Animations ─────────────────────────────────────────────────────────────── */
+@keyframes pulse {
+  0%,100% { opacity:1; }
+  50% { opacity:0.4; }
+}
+@keyframes scan {
+  from { top:-2px; }
+  to   { top:100%; }
+}
+@keyframes signalFlash {
+  0%,100% { opacity:1; }
+  50% { opacity:0.45; }
+}
+
+/* ═══ APP SHELL ═════════════════════════════════════════════════════════════════ */
 
 /* ─── App Shell ──────────────────────────────────────────────────────────────── */
 .app-shell {
@@ -187,6 +202,48 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 .status-indicator.idle { color:var(--text-muted); }
 
 .page-content { flex:1; overflow-y:auto; padding:24px; }
+a.status-indicator[href] { cursor:pointer; }
+a.status-indicator[href]:hover { text-decoration:underline; }
+
+/* ─── Theme Toggle ───────────────────────────────────────────────────────────── */
+.theme-toggle {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  transition: all 0.2s ease;
+  margin: 0 6px;
+}
+
+.theme-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.theme-toggle svg {
+  width: 18px;
+  height: 18px;
+  transition: transform 0.3s ease;
+}
+
+.theme-toggle:hover svg {
+  transform: rotate(20deg);
+}
+
+.theme-toggle .icon-sun { display:none; }
+body.light-mode .theme-toggle .icon-sun  { display:inline; }
+body.light-mode .theme-toggle .icon-moon { display:none; }
+/* Amber sun in light mode. #fbbf24 was 1.7:1 on white; this is ~5:1. */
+body.light-mode .theme-toggle { color:#b45309; }
+.login-theme-toggle { position:fixed; top:20px; right:20px; z-index:999; }
+
+/* ═══ COMPONENTS ════════════════════════════════════════════════════════════════ */
 
 /* ─── Cards & Layout ─────────────────────────────────────────────────────────── */
 .section-card {
@@ -202,35 +259,26 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 .link-small:hover { color:var(--text-primary); }
 
 /* ─── Buttons ────────────────────────────────────────────────────────────────── */
-.btn-primary {
-  display: inline-flex; align-items:center; gap:6px;
-  background: var(--accent); color: #fff;
-  border: none; border-radius: var(--radius-sm);
-  padding: 9px 18px; font-size: 13px; font-weight:600;
-  cursor: pointer; transition: background 0.15s;
+/* Shared box for every button style; each style below sets only its colours
+   (and anything it does differently). */
+.btn-primary, .btn-outline, .btn-danger {
+  display:inline-flex; align-items:center; gap:6px;
+  border-radius:var(--radius-sm);
+  padding:9px 18px; font-size:13px; font-weight:600;
+  cursor:pointer; transition:all 0.15s;
 }
+.btn-primary { background:var(--accent); color:#fff; border:none; transition:background 0.15s; }
 .btn-primary:hover { background: var(--accent-hover); color:#fff; }
 .btn-primary svg { width:14px; height:14px; }
 
-.btn-outline {
-  display: inline-flex; align-items:center; gap:6px;
-  background: transparent; color: var(--text-secondary);
-  border: 1px solid var(--border-light); border-radius: var(--radius-sm);
-  padding: 9px 18px; font-size: 13px; font-weight:500;
-  cursor: pointer; transition: all 0.15s;
-}
+.btn-outline { background:transparent; color:var(--text-secondary); border:1px solid var(--border-light); font-weight:500; }
 .btn-outline:hover { border-color:var(--text-secondary); color:var(--text-primary); }
 
-.btn-danger {
-  display: inline-flex; align-items:center; gap:6px;
-  background: var(--red-dim); color: var(--red);
-  border: 1px solid rgba(239,68,68,0.3); border-radius: var(--radius-sm);
-  padding: 9px 18px; font-size: 13px; font-weight:600;
-  cursor: pointer; transition: all 0.15s;
-}
+.btn-danger { background:var(--red-dim); color:var(--red); border:1px solid rgba(239,68,68,0.3); }
 .btn-danger:hover { background: var(--red); color:#fff; }
 
 .btn-sm { padding: 5px 12px; font-size:12px; }
+.btn-primary:disabled, .btn-outline:disabled, .btn-danger:disabled { opacity:0.45; cursor:not-allowed; }
 .full-width { width:100%; justify-content:center; }
 .mt-2 { margin-top:12px; }
 
@@ -248,6 +296,174 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 .data-table tbody tr:hover { background:var(--bg-hover); }
 .data-table tbody tr:last-child td { border-bottom:none; }
 .action-cell { display:flex; gap:6px; align-items:center; }
+/* Wide tables scroll inside their card on phones instead of pushing the
+   whole page sideways. */
+.table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+.table-wrap .data-table td { white-space:nowrap; }
+/* Free-text columns (Location, up to 200 chars) are cut off with "…" so one
+   long entry cannot stretch the table; the full text is in the tooltip. */
+.data-table td.cell-truncate { max-width:280px; overflow:hidden; text-overflow:ellipsis; }
+
+/* ─── Forms ───────────────────────────────────────────────────────────────────── */
+.form-group { margin-bottom:16px; }
+.form-group label { display:block; font-size:12px; font-weight:600; color:var(--text-secondary); margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em; }
+.form-input {
+  width:100%; background:var(--bg-secondary); border:1px solid var(--border-light);
+  border-radius:var(--radius-sm); padding:10px 12px;
+  color:var(--text-primary); font-size:14px; font-family:var(--font);
+  transition:border-color 0.15s;
+}
+.form-input:focus { outline:none; border-color:var(--accent); }
+
+/* ─── Modal ───────────────────────────────────────────────────────────────────── */
+.modal-overlay {
+  position:fixed; inset:0; background:rgba(0,0,0,0.7);
+  display:flex; align-items:center; justify-content:center; z-index:1000;
+}
+.modal {
+  background:var(--bg-card); border:1px solid var(--border-light);
+  border-radius:var(--radius); width:460px; max-height:80vh;
+  display:flex; flex-direction:column; box-shadow:var(--shadow);
+}
+.modal-large { width:min(1400px, 96vw); max-height:92vh; }
+.modal-small { width:400px; }
+.confirm-message { font-size:14px; line-height:1.5; }
+.modal-header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--border); flex-shrink:0; }
+.modal-header h3 { font-size:16px; font-weight:600; }
+.modal-close { background:none; border:none; color:var(--text-secondary); cursor:pointer; font-size:16px; }
+.modal-close:hover { color:var(--text-primary); }
+.modal-body { padding:20px; overflow-y:auto; flex:1; }
+.modal-footer { display:flex; justify-content:flex-end; gap:10px; padding:16px 20px; border-top:1px solid var(--border); flex-shrink:0; }
+
+/* ─── Toasts (showToast in main.js) ─────────────────────────────────────────── */
+.toast-stack {
+  position:fixed; right:20px; bottom:20px; z-index:1100;
+  display:flex; flex-direction:column; gap:8px; align-items:flex-end;
+  max-width:min(380px, calc(100vw - 32px));
+}
+.toast {
+  background:var(--bg-card); color:var(--text-primary);
+  border:1px solid var(--border-light); border-left:4px solid var(--blue);
+  border-radius:var(--radius-sm); box-shadow:var(--shadow);
+  padding:10px 14px; font-size:13px; line-height:1.45;
+  white-space:pre-line; word-break:break-word; cursor:pointer;
+}
+.toast-success { border-left-color:var(--green); }
+.toast-error   { border-left-color:var(--red); }
+@media (max-width: 768px) {
+  .toast-stack { left:16px; right:16px; bottom:16px; max-width:none; align-items:stretch; }
+}
+
+/* ─── Empty State ─────────────────────────────────────────────────────────────── */
+.empty-state { text-align:center; color:var(--text-muted); padding:20px; font-size:13px; }
+.empty-state.large { padding:48px 24px; display:flex; flex-direction:column; align-items:center; gap:12px; }
+.empty-state.large svg { width:40px; height:40px; opacity:0.3; }
+
+/* ─── List filters + pagination (Missions / Reports, _list_controls.html) ──── */
+.list-filters { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:12px; }
+.list-filters .form-input { width:auto; padding:7px 10px; font-size:13px; }
+.filter-search { position:relative; flex:1 1 260px; min-width:200px; }
+.filter-search .form-input { width:100%; padding-left:32px; }
+.filter-search svg {
+  position:absolute; left:10px; top:50%; transform:translateY(-50%);
+  width:15px; height:15px; color:var(--text-muted); pointer-events:none;
+}
+.filter-date { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-secondary); }
+/* Native date picker icon/popup in the page's colours. */
+.list-filters input[type="date"] { color-scheme:dark; }
+body.light-mode .list-filters input[type="date"] { color-scheme:light; }
+.list-summary { font-size:12px; color:var(--text-muted); margin-bottom:10px; }
+
+.pagination { display:flex; flex-wrap:wrap; justify-content:center; gap:4px; margin-top:16px; }
+.page-link {
+  min-width:32px; height:32px; padding:0 9px;
+  display:inline-flex; align-items:center; justify-content:center;
+  border:1px solid var(--border-light); border-radius:var(--radius-sm);
+  color:var(--text-secondary); font-size:13px;
+}
+a.page-link:hover { color:var(--text-primary); border-color:var(--text-secondary); }
+.page-link.current { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+.page-link.disabled { opacity:0.4; }
+.page-gap { align-self:center; padding:0 2px; color:var(--text-muted); }
+@media (max-width: 600px) {
+  .filter-date, .list-filters select, .list-filters .btn-sm { flex:1 1 40%; justify-content:center; }
+  .filter-date .form-input { flex:1; min-width:0; }
+}
+
+/* ═══ PAGE: LOGIN ═══════════════════════════════════════════════════════════════ */
+
+/* Light mode refinements for login background */
+body.light-mode.login-body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: radial-gradient(ellipse at 20% 50%, rgba(255,69,0,0.03) 0%, transparent 60%),
+              radial-gradient(ellipse at 80% 20%, rgba(59,130,246,0.02) 0%, transparent 50%),
+              var(--bg-primary);
+  pointer-events: none;
+}
+
+/* ─── Login ───────────────────────────────────────────────────────────────────── */
+.login-body { min-height:100vh; display:flex; align-items:center; justify-content:center; }
+.login-bg {
+  position:fixed; inset:0; z-index:0;
+  background: radial-gradient(ellipse at 20% 50%, rgba(255,69,0,0.06) 0%, transparent 60%),
+              radial-gradient(ellipse at 80% 20%, rgba(59,130,246,0.04) 0%, transparent 50%),
+              var(--bg-primary);
+}
+.grid-overlay {
+  position:absolute; inset:0; opacity:0.03;
+  background-image: linear-gradient(var(--text-primary) 1px, transparent 1px), linear-gradient(90deg, var(--text-primary) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+.scan-line {
+  position:absolute; left:0; right:0; height:2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: scan 4s linear infinite; opacity:0.4;
+}
+
+.login-container { position:relative; z-index:1; width:380px; }
+.login-brand { text-align:center; margin-bottom:28px; }
+.login-logo svg { width:64px; height:64px; }
+.login-title { font-size:28px; font-weight:800; margin:10px 0 4px; letter-spacing:0.05em; }
+.login-subtitle { font-size:12px; color:var(--text-muted); font-family:var(--mono); }
+
+.login-card {
+  background:var(--bg-card); border:1px solid var(--border);
+  border-radius:var(--radius); overflow:hidden; box-shadow:var(--shadow);
+}
+.login-card-header {
+  padding:12px 20px; background:var(--bg-secondary);
+  border-bottom:1px solid var(--border);
+}
+.terminal-prompt { font-family:var(--mono); font-size:11px; color:var(--accent); }
+.login-form { padding:20px; }
+
+.input-wrapper { position:relative; }
+.input-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; stroke:var(--text-muted); }
+.login-form input {
+  width:100%; background:var(--bg-secondary); border:1px solid var(--border-light);
+  border-radius:var(--radius-sm); padding:10px 12px 10px 40px;
+  color:var(--text-primary); font-size:14px; font-family:var(--font);
+}
+.login-form input:focus { outline:none; border-color:var(--accent); }
+.btn-login {
+  width:100%; display:flex; align-items:center; justify-content:center; gap:8px;
+  background:var(--accent); color:#fff; border:none; border-radius:var(--radius-sm);
+  padding:12px; font-size:13px; font-weight:700; font-family:var(--font);
+  cursor:pointer; letter-spacing:0.05em; margin-top:20px; transition:background 0.15s;
+}
+.btn-login:hover { background:var(--accent-hover); }
+.btn-login svg { width:16px; height:16px; }
+.login-footer-text { text-align:center; font-size:11px; color:var(--text-muted); padding:12px 20px; border-top:1px solid var(--border); }
+
+
+.alert { display:flex; align-items:center; gap:8px; padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:16px; }
+.alert-error { background:var(--red-dim); color:var(--red); border:1px solid rgba(239,68,68,0.2); }
+.alert svg { width:15px; height:15px; flex-shrink:0; }
+
+/* ═══ PAGE: DASHBOARD ═══════════════════════════════════════════════════════════ */
 
 /* ─── Dashboard ──────────────────────────────────────────────────────────────── */
 .dashboard-grid { display:flex; flex-direction:column; gap:20px; }
@@ -279,9 +495,11 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 
 /* Rover Status */
 .rover-status-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
-.rover-stat { }
 .rover-stat-label { font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; margin-bottom:3px; }
 .rover-stat-value { font-size:14px; font-weight:600; display:flex; align-items:center; gap:8px; }
+.rover-stat-value.ok  { color:var(--green); }
+.rover-stat-value.bad { color:var(--red); }
+.rover-stat-caveat { font-size:0.7rem; color:var(--text-muted); margin-top:2px; font-weight:400; }
 .battery-bar { height:6px; background:var(--bg-hover); border-radius:3px; width:80px; }
 .battery-fill { height:100%; background:var(--green); border-radius:3px; transition:width 0.5s; }
 
@@ -295,10 +513,189 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 .alert-detail { font-size:11px; color:var(--text-secondary); }
 .alert-time { font-family:var(--mono); font-size:12px; color:var(--text-muted); }
 
+/* ═══ PAGE: MISSIONS ════════════════════════════════════════════════════════════ */
+
 /* ─── Missions ────────────────────────────────────────────────────────────────── */
 .missions-toolbar { display:flex; align-items:center; gap:14px; margin-bottom:20px; }
 .missions-toolbar h2 { font-size:20px; font-weight:700; }
 .toolbar-left { display:flex; align-items:center; gap:10px; flex:1; }
+.toolbar-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+
+/* ═══ PAGE: REPORTS (list) ══════════════════════════════════════════════════════ */
+
+/* ─── Reports ─────────────────────────────────────────────────────────────────── */
+.report-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; }
+.report-card {
+  background:var(--bg-hover); border:1px solid var(--border); border-radius:var(--radius);
+  padding:16px; display:flex; flex-direction:column; gap:10px;
+}
+.report-card-header { display:flex; justify-content:space-between; align-items:center; }
+.report-card-location {
+  font-weight:600; font-size:14px; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+}
+.report-card-meta { display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); }
+.report-card-duration { font-size:12px; color:var(--text-secondary); }
+.report-card-stats { display:flex; flex-wrap:wrap; gap:6px; }
+
+/* ═══ PAGE: REPORTS (mission report modal) ══════════════════════════════════════ */
+
+.report-section { margin-bottom:20px; }
+.report-section h4 { font-size:13px; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:10px; padding-bottom:6px; border-bottom:1px solid var(--border); }
+.report-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.report-grid > div { display:flex; flex-direction:column; gap:2px; }
+.report-grid label { font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; }
+.report-grid span { font-size:13px; font-weight:500; }
+/* Video on the left, screenshots on the right. The screenshot panel
+   scrolls by itself so the video never scrolls out of view while going
+   through a long list of detections. */
+.report-media-grid { display:grid; grid-template-columns:minmax(0, 1.25fr) minmax(300px, 1fr); gap:16px; align-items:stretch; }
+.report-video-wrap {
+  background:var(--bg-secondary);
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  padding:12px;
+}
+.report-video {
+  width:100%;
+  max-height:min(420px, 55vh);
+  background:#000;
+  border-radius:6px;
+  display:block;
+}
+.report-timeline {
+  position:relative;
+  height:34px;
+  margin-top:12px;
+  border-radius:999px;
+  background:var(--bg-hover);
+  border:1px solid var(--border);
+  overflow:hidden;
+}
+.report-timeline-track {
+  position:absolute;
+  left:12px;
+  right:12px;
+  top:50%;
+  height:4px;
+  transform:translateY(-50%);
+  border-radius:999px;
+  background:linear-gradient(90deg, var(--border-light), var(--border));
+}
+.report-marker {
+  position:absolute;
+  top:50%;
+  transform:translate(-50%, -50%);
+  width:12px;
+  height:12px;
+  border-radius:50%;
+  border:2px solid #fff;
+  background:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-dim);
+  cursor:pointer;
+}
+.report-marker:hover { transform:translate(-50%, -50%) scale(1.15); }
+/* Several detections close together share one marker showing the count. */
+.report-marker.cluster {
+  width:auto; min-width:20px; height:18px; padding:0 4px; border-radius:9px;
+  color:#fff; font:700 10px/14px var(--mono); text-shadow:0 1px 1px rgba(0,0,0,0.35);
+}
+.report-loading { text-align:center; padding:2rem; color:var(--text-muted); }
+/* Long alert lists scroll inside the report instead of stretching it. */
+.report-table-scroll { max-height:320px; overflow-y:auto; }
+
+/* Detection type filters + Prev/Next, above the screenshots */
+.det-toolbar {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:8px; margin-bottom:10px; flex-shrink:0;
+}
+.det-filters { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.det-chip {
+  display:inline-flex; align-items:center; gap:5px;
+  padding:3px 9px; border-radius:99px; font-size:11px; font-weight:600; cursor:pointer;
+  background:transparent; color:var(--text-muted); border:1px dashed var(--border-light);
+}
+.det-chip[aria-pressed="true"] {
+  color:var(--chip); border:1px solid var(--chip);
+  background:color-mix(in srgb, var(--chip) 14%, transparent);
+}
+.det-chip-n { font-family:var(--mono); font-weight:500; opacity:0.85; }
+.det-check { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-secondary); cursor:pointer; }
+.det-step { display:flex; align-items:center; gap:6px; margin-left:auto; }
+.det-step .btn-sm { padding:3px 10px; font-size:14px; line-height:1; }
+.det-pos { font-size:11px; color:var(--text-secondary); min-width:62px; text-align:center; }
+.report-timeline-note { margin:-2px 0 12px; font-size:12px; color:var(--text-muted); }
+.report-video-meta {
+  display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:10px;
+  font-size:12px; color:var(--text-secondary); word-break:break-word;
+}
+/* The panel takes the video column's height (absolute inner box), so a
+   long list scrolls inside it instead of stretching the row. */
+.report-side { position:relative; min-height:320px; }
+.report-side-inner {
+  position:absolute; inset:0; display:flex; flex-direction:column;
+  background:var(--bg-secondary); border:1px solid var(--border);
+  border-radius:var(--radius); padding:12px;
+}
+.report-side-title {
+  font-size:12px; font-weight:600; color:var(--text-secondary);
+  text-transform:uppercase; letter-spacing:0.04em; margin-bottom:10px; flex-shrink:0;
+}
+.report-detection-gallery.report-side-list {   /* both classes: must beat the gallery rule further down */
+  flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain;
+  /* 3 columns on most laptops (140px cards), never fewer than 2 (the 45%
+     cap). A fixed 150px minimum dropped to ONE column on laptops running
+     Windows display scaling or browser zoom at 125-150%. */
+  grid-template-columns:repeat(auto-fill, minmax(min(140px, 45%), 1fr)); align-content:start;
+  gap:10px;
+  /* max-content rows: in a height-limited grid, auto rows shrank the cards
+     (overflow:hidden lets them go to 0) into thin lines instead of scrolling. */
+  grid-auto-rows:max-content;
+  padding-right:4px;
+}
+.report-detection-gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px; }
+.report-detection-card {
+  background:var(--bg-secondary);
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+  cursor:pointer;
+  text-align:left;
+  padding:0;
+  color:inherit;
+}
+.report-detection-card:hover { border-color:var(--accent); transform:translateY(-1px); }
+/* Detection outside the saved footage: nothing to jump to, so it should
+   not look clickable. */
+.report-detection-card.outside-recording { opacity:0.6; cursor:default; }
+.report-detection-card.outside-recording:hover { border-color:var(--border); transform:none; }
+.report-detection-card.selected,
+.report-detection-card.selected:hover { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); }
+.report-marker.selected {
+  transform:translate(-50%, -50%) scale(1.5); z-index:2;
+  box-shadow:0 0 0 3px var(--accent);
+}
+.report-detection-card img,
+.report-detection-thumb-empty {
+  width:100%;
+  aspect-ratio:16 / 9;
+  object-fit:cover;
+  background:#000;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  color:var(--text-muted);
+  font-size:12px;
+}
+.report-detection-body { padding:10px 11px 11px; display:flex; flex-direction:column; gap:6px; }
+.report-detection-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.report-detection-top .mono { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.report-detection-top .badge { flex-shrink:0; }
+.report-detection-caption { font-size:12px; color:var(--text-secondary); line-height:1.4; }
+
+/* ═══ PAGE: MONITOR (desktop / tablet) ══════════════════════════════════════════ */
 
 /* ─── Monitor / Live ──────────────────────────────────────────────────────────── */
 .monitor-layout { display:grid; grid-template-columns:1fr 320px; gap:20px; height:calc(100vh - 90px); }
@@ -318,6 +715,9 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   font-size:11px; font-weight:700; color:var(--red); font-family:var(--mono);
 }
 .live-dot { width:8px; height:8px; background:var(--red); border-radius:50%; animation:pulse 1s infinite; }
+/* Not live (stream down, rover offline, or not reported yet): grey, still. */
+.live-badge.connecting, .live-badge.offline { color:var(--text-muted); }
+.live-badge.connecting .live-dot, .live-badge.offline .live-dot { background:var(--text-muted); animation:none; }
 /* Rover link state on the Monitor page — kept separate from the header's
    mission badge (.status-indicator). Grey until the server reports. */
 .rover-link { display:flex; align-items:center; gap:6px; font-size:11px; font-weight:600; font-family:var(--mono); color:var(--text-muted); }
@@ -348,51 +748,63 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   flex:1; position:relative; background:#000;
   display:flex; align-items:center; justify-content:center; overflow:hidden;
 }
-.video-container img { width:100%; height:100%; object-fit:contain; }
+.video-container img { width:100%; height:100%; object-fit:contain; display:block; }
 
-.video-placeholder {
+.stream-error {
+  position:absolute; inset:0;
   display:flex; flex-direction:column; align-items:center; justify-content:center;
-  gap:12px; color:var(--text-muted); text-align:center; padding:24px;
+  gap:12px; color:var(--text-muted);
 }
-.video-placeholder svg { width:48px; height:48px; opacity:0.4; }
-.video-placeholder p { font-size:13px; }
-.video-placeholder .hint { font-size:12px; color:var(--text-muted); margin-top:4px; }
+.stream-error svg { width:48px; height:48px; opacity:0.4; }
+.stream-error p { font-size:13px; }
 
-.scan-animation {
-  position:absolute; top:0; left:0; width:100%;
-  height:2px; background:linear-gradient(90deg,transparent,var(--accent),transparent);
-  animation:scan 3s linear infinite; opacity:0.6;
-}
-
-.detection-overlay { position:absolute; bottom:0; left:0; right:0; z-index:10; }
-.detection-banner {
+/* Detection pop-up over the video (desktop and phone) */
+.detection-toast {
+  position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:11;
   display:flex; align-items:center; gap:8px;
-  background:rgba(34,197,94,0.9); color:#fff;
-  padding:10px 16px; font-weight:700; font-size:14px;
+  background:rgba(0,0,0,0.7); color:#fff;
+  padding:8px 16px; border-radius:5px; font-size:14px;
 }
-.detection-banner svg { width:16px; height:16px; }
+.detection-toast svg { width:18px; height:18px; }
+.detection-toast.mob { top:40px; padding:6px 14px; font-size:13px; background:rgba(0,0,0,0.75); }
 
 /* Controls */
 .controls-panel {
+  display:flex; justify-content:center; align-items:center; gap:40px;
   padding:16px; border-top:1px solid var(--border);
   background:var(--bg-secondary); flex-shrink:0;
 }
-.controls-grid {
-  display:grid; grid-template-columns:repeat(3,60px);
-  grid-template-rows:repeat(3,60px);
-  gap:6px; justify-content:center; margin-bottom:8px;
+.controls-divider { width:2px; height:140px; background:var(--border); }
+.stick-group { display:flex; flex-direction:column; align-items:center; gap:8px; }
+.stick-title { font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; }
+.stick-label { font-size:11px; color:var(--text-muted); font-family:var(--mono); min-height:16px; }
+.stick-hint  { font-size:10px; color:var(--text-muted); }
+
+/* Joystick: .move (orange) / .cam (blue), .mob = phone size on dark video.
+   touch-action:none hands every touch on the stick to the page script
+   (Pointer Events) instead of letting the browser scroll or zoom. */
+.joystick {
+  width:140px; height:140px; border-radius:50%;
+  background:var(--bg-secondary); border:2px solid var(--border);
+  position:relative; cursor:pointer; touch-action:none; user-select:none; -webkit-user-select:none;
 }
-.ctrl-btn {
-  background:var(--bg-card); border:1px solid var(--border-light);
-  color:var(--text-primary); border-radius:var(--radius-sm);
-  cursor:pointer; display:flex; align-items:center; justify-content:center;
-  transition:all 0.1s; user-select:none;
+.joystick-arrows { position:absolute; inset:0; width:100%; height:100%; opacity:0.15; pointer-events:none; fill:currentColor; }
+.joystick-thumb {
+  width:48px; height:48px; border-radius:50%;
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  transition:box-shadow 0.1s; pointer-events:none;
 }
-.ctrl-btn svg { width:20px; height:20px; }
-.ctrl-btn:hover, .ctrl-btn.active { background:var(--accent); border-color:var(--accent); color:#fff; }
-.ctrl-stop { background:var(--red-dim); border-color:rgba(239,68,68,0.3); color:var(--red); font-weight:700; font-size:11px; }
-.ctrl-stop:hover { background:var(--red); border-color:var(--red); color:#fff; }
-.controls-hint { text-align:center; font-size:11px; color:var(--text-muted); }
+.joystick.move .joystick-thumb { background:var(--accent); box-shadow:0 2px 8px rgba(255,69,0,0.5); }
+.joystick.cam  .joystick-thumb { background:var(--blue);   box-shadow:0 2px 8px rgba(59,130,246,0.5); }
+.joystick.move.dragging .joystick-thumb { box-shadow:0 0 16px rgba(255,69,0,0.85); }
+.joystick.cam.dragging  .joystick-thumb { box-shadow:0 0 16px rgba(59,130,246,0.85); }
+.joystick.mob { width:110px; height:110px; background:rgba(0,0,0,0.35); color:#fff; cursor:default; }
+.joystick.mob .joystick-arrows { opacity:0.2; }
+.joystick.mob .joystick-thumb { width:38px; height:38px; }
+.joystick.move.mob { border-color:rgba(255,69,0,0.6); }
+.joystick.cam.mob  { border-color:rgba(59,130,246,0.6); }
+.joystick.move.mob .joystick-thumb { box-shadow:0 2px 12px rgba(255,69,0,0.7); }
+.joystick.cam.mob  .joystick-thumb { box-shadow:0 2px 12px rgba(59,130,246,0.7); }
 
 /* Telemetry Panel */
 .telemetry-panel {
@@ -490,269 +902,12 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
 .log-entry .mono { font-size:11px; color:var(--text-muted); flex-shrink:0; }
 .conf { font-size:11px; color:var(--text-secondary); }
 
-/* ─── Reports ─────────────────────────────────────────────────────────────────── */
-.report-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; }
-.report-card {
-  background:var(--bg-hover); border:1px solid var(--border); border-radius:var(--radius);
-  padding:16px; display:flex; flex-direction:column; gap:10px;
-}
-.report-card-header { display:flex; justify-content:space-between; align-items:center; }
-.report-card-location { font-weight:600; font-size:14px; }
-.report-card-meta { display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); }
-
-.report-section { margin-bottom:20px; }
-.report-section h4 { font-size:13px; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:10px; padding-bottom:6px; border-bottom:1px solid var(--border); }
-.report-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-.report-grid > div { display:flex; flex-direction:column; gap:2px; }
-.report-grid label { font-size:11px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; }
-.report-grid span { font-size:13px; font-weight:500; }
-.report-media-grid { display:grid; grid-template-columns:minmax(0, 1.8fr) minmax(220px, 1fr); gap:16px; align-items:start; }
-.report-video-wrap {
-  background:var(--bg-secondary);
-  border:1px solid var(--border);
-  border-radius:var(--radius);
-  padding:12px;
-}
-.report-video {
-  width:100%;
-  max-height:420px;
-  background:#000;
-  border-radius:6px;
-  display:block;
-}
-.report-timeline {
-  position:relative;
-  height:34px;
-  margin-top:12px;
-  border-radius:999px;
-  background:var(--bg-hover);
-  border:1px solid var(--border);
-  overflow:hidden;
-}
-.report-timeline-track {
-  position:absolute;
-  left:12px;
-  right:12px;
-  top:50%;
-  height:4px;
-  transform:translateY(-50%);
-  border-radius:999px;
-  background:linear-gradient(90deg, var(--border-light), var(--border));
-}
-.report-marker {
-  position:absolute;
-  top:50%;
-  transform:translate(-50%, -50%);
-  width:14px;
-  height:14px;
-  border-radius:50%;
-  border:2px solid #fff;
-  background:var(--accent);
-  box-shadow:0 0 0 3px var(--accent-dim);
-  cursor:pointer;
-}
-.report-marker:hover { transform:translate(-50%, -50%) scale(1.15); }
-.report-timeline-note { margin-top:8px; font-size:12px; color:var(--text-muted); }
-.report-video-summary {
-  display:flex;
-  flex-direction:column;
-  gap:10px;
-  background:var(--bg-secondary);
-  border:1px solid var(--border);
-  border-radius:var(--radius);
-  padding:14px;
-}
-.report-summary-item {
-  display:flex;
-  flex-direction:column;
-  gap:4px;
-  padding-bottom:10px;
-  border-bottom:1px solid var(--border);
-}
-.report-summary-item:last-child { padding-bottom:0; border-bottom:none; }
-.report-summary-label { font-size:11px; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-muted); }
-.report-summary-value { font-size:13px; font-weight:600; word-break:break-word; }
-.report-detection-gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px; }
-.report-detection-card {
-  background:var(--bg-secondary);
-  border:1px solid var(--border);
-  border-radius:var(--radius);
-  overflow:hidden;
-  display:flex;
-  flex-direction:column;
-  cursor:pointer;
-  text-align:left;
-  padding:0;
-  color:inherit;
-}
-.report-detection-card:hover { border-color:var(--accent); transform:translateY(-1px); }
-/* Detection outside the saved footage: nothing to jump to, so it should
-   not look clickable. */
-.report-detection-card.outside-recording { opacity:0.6; cursor:default; }
-.report-detection-card.outside-recording:hover { border-color:var(--border); transform:none; }
-.report-detection-card img,
-.report-detection-thumb-empty {
-  width:100%;
-  aspect-ratio:16 / 9;
-  object-fit:cover;
-  background:#000;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  color:var(--text-muted);
-  font-size:12px;
-}
-.report-detection-body { padding:10px 11px 11px; display:flex; flex-direction:column; gap:6px; }
-.report-detection-top { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.report-detection-caption { font-size:12px; color:var(--text-secondary); line-height:1.4; }
-
-/* ─── Modal ───────────────────────────────────────────────────────────────────── */
-.modal-overlay {
-  position:fixed; inset:0; background:rgba(0,0,0,0.7);
-  display:flex; align-items:center; justify-content:center; z-index:1000;
-}
-.modal {
-  background:var(--bg-card); border:1px solid var(--border-light);
-  border-radius:var(--radius); width:460px; max-height:80vh;
-  display:flex; flex-direction:column; box-shadow:var(--shadow);
-}
-.modal-large { width:min(1100px, 94vw); }
-.modal-header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--border); flex-shrink:0; }
-.modal-header h3 { font-size:16px; font-weight:600; }
-.modal-close { background:none; border:none; color:var(--text-secondary); cursor:pointer; font-size:16px; }
-.modal-close:hover { color:var(--text-primary); }
-.modal-body { padding:20px; overflow-y:auto; flex:1; }
-.modal-footer { display:flex; justify-content:flex-end; gap:10px; padding:16px 20px; border-top:1px solid var(--border); flex-shrink:0; }
-
-/* ─── Forms ───────────────────────────────────────────────────────────────────── */
-.form-group { margin-bottom:16px; }
-.form-group label { display:block; font-size:12px; font-weight:600; color:var(--text-secondary); margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em; }
-.form-input {
-  width:100%; background:var(--bg-secondary); border:1px solid var(--border-light);
-  border-radius:var(--radius-sm); padding:10px 12px;
-  color:var(--text-primary); font-size:14px; font-family:var(--font);
-  transition:border-color 0.15s;
-}
-.form-input:focus { outline:none; border-color:var(--accent); }
-
-/* ─── Empty State ─────────────────────────────────────────────────────────────── */
-.empty-state { text-align:center; color:var(--text-muted); padding:20px; font-size:13px; }
-.empty-state.large { padding:48px 24px; display:flex; flex-direction:column; align-items:center; gap:12px; }
-.empty-state.large svg { width:40px; height:40px; opacity:0.3; }
-
-/* ─── Login ───────────────────────────────────────────────────────────────────── */
-.login-body { min-height:100vh; display:flex; align-items:center; justify-content:center; }
-.login-bg {
-  position:fixed; inset:0; z-index:0;
-  background: radial-gradient(ellipse at 20% 50%, rgba(255,69,0,0.06) 0%, transparent 60%),
-              radial-gradient(ellipse at 80% 20%, rgba(59,130,246,0.04) 0%, transparent 50%),
-              var(--bg-primary);
-}
-.grid-overlay {
-  position:absolute; inset:0; opacity:0.03;
-  background-image: linear-gradient(var(--text-primary) 1px, transparent 1px), linear-gradient(90deg, var(--text-primary) 1px, transparent 1px);
-  background-size: 40px 40px;
-}
-.scan-line {
-  position:absolute; left:0; right:0; height:2px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  animation: scan 4s linear infinite; opacity:0.4;
-}
-
-.login-container { position:relative; z-index:1; width:380px; }
-.login-brand { text-align:center; margin-bottom:28px; }
-.login-logo svg { width:64px; height:64px; }
-.login-title { font-size:28px; font-weight:800; margin:10px 0 4px; letter-spacing:0.05em; }
-.login-subtitle { font-size:12px; color:var(--text-muted); font-family:var(--mono); }
-
-.login-card {
-  background:var(--bg-card); border:1px solid var(--border);
-  border-radius:var(--radius); overflow:hidden; box-shadow:var(--shadow);
-}
-.login-card-header {
-  padding:12px 20px; background:var(--bg-secondary);
-  border-bottom:1px solid var(--border);
-}
-.terminal-prompt { font-family:var(--mono); font-size:11px; color:var(--accent); }
-.login-form { padding:20px; }
-
-.input-wrapper { position:relative; }
-.input-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; stroke:var(--text-muted); }
-.login-form input {
-  width:100%; background:var(--bg-secondary); border:1px solid var(--border-light);
-  border-radius:var(--radius-sm); padding:10px 12px 10px 40px;
-  color:var(--text-primary); font-size:14px; font-family:var(--font);
-}
-.login-form input:focus { outline:none; border-color:var(--accent); }
-.btn-login {
-  width:100%; display:flex; align-items:center; justify-content:center; gap:8px;
-  background:var(--accent); color:#fff; border:none; border-radius:var(--radius-sm);
-  padding:12px; font-size:13px; font-weight:700; font-family:var(--font);
-  cursor:pointer; letter-spacing:0.05em; margin-top:20px; transition:background 0.15s;
-}
-.btn-login:hover { background:var(--accent-hover); }
-.btn-login svg { width:16px; height:16px; }
-.login-footer-text { text-align:center; font-size:11px; color:var(--text-muted); padding:12px 20px; border-top:1px solid var(--border); }
-
-.login-credentials-hint { text-align:center; font-size:12px; color:var(--text-muted); margin-top:14px; }
-
-.alert { display:flex; align-items:center; gap:8px; padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:16px; }
-.alert-error { background:var(--red-dim); color:var(--red); border:1px solid rgba(239,68,68,0.2); }
-.alert svg { width:15px; height:15px; flex-shrink:0; }
-
-/* ─── Theme Toggle ───────────────────────────────────────────────────────────── */
-.theme-toggle {
-  background: none;
-  border: none;
-  color: var(--text-secondary);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
-  transition: all 0.2s ease;
-  margin: 0 6px;
-}
-
-.theme-toggle:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.theme-toggle svg {
-  width: 18px;
-  height: 18px;
-  transition: transform 0.3s ease;
-}
-
-.theme-toggle:hover svg {
-  transform: rotate(20deg);
-}
-
-.theme-toggle.light-mode-btn {
-  color: #fbbf24;
-}
-
-/* ─── Animations ─────────────────────────────────────────────────────────────── */
-@keyframes pulse {
-  0%,100% { opacity:1; }
-  50% { opacity:0.4; }
-}
-@keyframes scan {
-  from { top:-2px; }
-  to   { top:100%; }
-}
-@keyframes signalFlash {
-  0%,100% { opacity:1; }
-  50% { opacity:0.45; }
-}
-
 .network-card.network-warning,
 .network-card.network-critical {
   animation: signalFlash 1s steps(2, end) infinite;
 }
+
+/* ═══ RESPONSIVE ════════════════════════════════════════════════════════════════ */
 
 /* ─── Responsive ──────────────────────────────────────────────────────────────── */
 @media (max-width: 1100px) {
@@ -779,11 +934,25 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   .page-content { padding:16px; }
   .modal { width:92vw; }
   .modal-large { width:92vw; }
+  .modal-small { width:92vw; }
+}
+@media (max-width: 760px), (max-height: 500px) {
+  .report-media-grid { grid-template-columns:1fr; }
+  .report-video-wrap {
+    position:sticky; top:-20px;          /* -20px: .modal-body's top padding */
+    z-index:2; box-shadow:0 6px 14px rgba(0,0,0,0.35);
+  }
+  .report-video { max-height:32vh; }
+  .report-side { min-height:0; }
+  .report-side-inner { position:static; }
+  .report-detection-gallery.report-side-list { overflow:visible; }
 }
 @media (max-width: 480px) {
   .stats-row { grid-template-columns:1fr; }
   .report-grid { grid-template-columns:1fr; }
 }
+
+/* ═══ PAGE: MONITOR (phone landscape) ═══════════════════════════════════════════ */
 
 /* ─── Mobile Monitor — Fullscreen Overlay ─────────────────────────────────────── */
 .mobile-monitor {
@@ -814,6 +983,11 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
     z-index: 50;
     background: #000;
     overflow: hidden;
+    /* Touches here never scroll, zoom or pull-to-refresh the page. This was
+       a document-wide touchmove preventDefault, which also stopped the
+       tablet (desktop) layout from scrolling. */
+    touch-action: none;
+    overscroll-behavior: none;
   }
 
   /* Sidebar still works on mobile monitor page */
@@ -823,6 +997,12 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   .monitor-page-body #sidebarBackdrop {
     z-index: 299 !important;
   }
+
+  .monitor-page-body .toast-stack {
+    top:44px; bottom:auto; left:50%; right:auto; transform:translateX(-50%);
+    width:min(380px, 50vw); align-items:stretch; pointer-events:none;
+  }
+  .monitor-page-body .toast { font-size:11px; padding:6px 10px; }
 
   /* Hide top bar on monitor page — fullscreen takes over */
   .monitor-page-body .top-bar { display: none; }
@@ -869,6 +1049,20 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   min-width: 0;
   min-height: 0;
 }
+.mob-video img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; z-index:0; }
+.mob-top-actions {
+  position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:10;
+  display:flex; gap:6px; align-items:center;
+}
+.mob-top-actions .btn-sm { font-size:11px; padding:4px 10px; white-space:nowrap; }
+.mob-estop { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); z-index:10; }
+.mob-stick-title { font-size:9px; color:rgba(255,255,255,0.6); text-align:center; margin-bottom:4px; text-transform:uppercase; }
+.mob-stick-label { font-size:9px; color:rgba(255,255,255,0.5); font-family:monospace; text-align:center; margin-top:4px; }
+.mob-log-title { margin-bottom:4px; }
+.mob-log + .mob-log-title { margin-top:6px; }
+.mob-log { font-size:10px; }
+.mob-log-det    { color:#22c55e; }
+.mob-log-alerts { color:#ef4444; }  /* not ".alert": that name is the login error box */
 .mobile-overlay {
   background: rgba(255, 255, 255, 0.07);
   border-radius: 10px;
@@ -933,6 +1127,8 @@ code { font-family: var(--mono); background: var(--bg-secondary); padding: 2px 6
   letter-spacing: 0.05em;
   white-space: nowrap;
 }
+.mob-value.ok  { color:#22c55e; }
+.mob-value.bad { color:#ef4444; }
 .mob-value {
   font-size: 11px;
   color: #fff;
