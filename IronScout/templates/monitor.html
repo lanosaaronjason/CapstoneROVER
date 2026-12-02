@@ -42,6 +42,10 @@
         <span id="controlText">…</span>
         <button class="btn-sm btn-outline" id="controlBtn" onclick="toggleControl()">Take control</button>
       </span>
+      <button type="button" class="btn-sm btn-outline toggle-btn" data-low-light onclick="toggleLowLight()"
+              aria-pressed="false" title="Brighten dark frames for detection and this view (recording is unchanged)">Low light: Off</button>
+      <button type="button" class="btn-sm btn-outline toggle-btn" data-flashlight onclick="toggleFlashlight()"
+              aria-pressed="false" disabled>Light: not available</button>
       <span class="mono">{{ mission.RoverName }} → {{ mission.Location }}</span>
       <button class="btn-sm btn-danger" onclick="endMissionNow()">End Mission</button>
     </div>
@@ -242,6 +246,10 @@
   <!-- Top center: control + End mission -->
   <div class="mob-top-actions">
     <button class="btn-sm btn-outline" id="mobControlBtn" onclick="toggleControl()">Take control</button>
+    <button type="button" class="btn-sm btn-outline toggle-btn" data-low-light onclick="toggleLowLight()"
+            aria-pressed="false">Low light: Off</button>
+    <button type="button" class="btn-sm btn-outline toggle-btn" data-flashlight onclick="toggleFlashlight()"
+            aria-pressed="false" disabled>Light: not available</button>
     <button class="btn-sm btn-danger" onclick="endMissionNow()">End Mission</button>
   </div>
 
@@ -374,6 +382,9 @@ let iHaveControl  = false;
 let controlHolder = null;
 let estopActive   = false;
 let estopBy       = null;
+// Server-wide states, pushed by the server on join and on every change.
+let lowLightOn    = false;
+let flashlight    = { available: false, on: false };
 
 function renderControl(){
   const text = document.getElementById('controlText');
@@ -395,7 +406,43 @@ function renderControl(){
     b.title = iHaveControl ? 'Stop the rover and let another device drive'
                            : 'Stop the rover and drive from this device';
   });
+  renderFlashlight();       // only the driver may switch the light
 }
+
+// ─── Low light + flashlight ───
+// Both buttons only show what the server reports back, so every open page
+// (laptop and phone) shows the same state, and a reload keeps it.
+function renderLowLight(){
+  document.querySelectorAll('[data-low-light]').forEach(b => {
+    b.textContent = `Low light: ${lowLightOn ? 'On' : 'Off'}`;
+    b.classList.toggle('on', lowLightOn);
+    b.setAttribute('aria-pressed', String(lowLightOn));
+  });
+}
+function toggleLowLight(){
+  socket.emit('set_low_light', { enabled: !lowLightOn });
+}
+socket.on('low_light_status', (d) => { lowLightOn = !!d.enabled; renderLowLight(); });
+
+function renderFlashlight(){
+  document.querySelectorAll('[data-flashlight]').forEach(b => {
+    b.textContent = !flashlight.available ? 'Light: not available'
+                                          : `Light: ${flashlight.on ? 'On' : 'Off'}`;
+    b.classList.toggle('on', flashlight.on);
+    b.setAttribute('aria-pressed', String(flashlight.on));
+    b.disabled = !flashlight.available || !iHaveControl;
+    b.title = !flashlight.available ? 'No flashlight on the rover (not wired, or rover offline)'
+            : !iHaveControl         ? 'Only the device driving the rover can switch the light'
+            : flashlight.on         ? 'Switch the flashlight off' : 'Switch the flashlight on';
+  });
+}
+function toggleFlashlight(){
+  socket.emit('set_flashlight', { on: !flashlight.on, mission_id: MISSION_ID });
+}
+socket.on('flashlight_status', (d) => {
+  flashlight = { available: !!d.available, on: !!d.on };
+  renderFlashlight();
+});
 
 function toggleControl(){
   socket.emit(iHaveControl ? 'release_control' : 'take_control', { mission_id: MISSION_ID });
@@ -436,7 +483,9 @@ socket.on('control_denied', (d) => {
   // here without control; one line in the alert feed every 5 s is enough.
   if(Date.now() - lastDeniedAlertAt > 5000){
     lastDeniedAlertAt = Date.now();
-    addAlert(d.estop
+    addAlert(d.action === 'flashlight'
+      ? '🔦 Only the device driving the rover can switch the light.'
+      : d.estop
       ? '🛑 E-STOP is active — tap "Take control" to resume driving.'
       : `🔒 ${d.holder || 'Another device'} has control — tap "Take control" to drive from here.`);
   }

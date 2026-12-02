@@ -275,6 +275,16 @@ SERVO_SPEED_DPS = 25
 # step, as the old code did, made it stutter while moving.
 SERVO_RELEASE_S = 0.5
 
+# Flashlight (on/off from the Monitor page). Not wired yet: None means
+# "not available" — the rover logs that once and the button says so.
+# Drive the LED through a logic-level MOSFET/transistor or a relay module;
+# a GPIO pin gives a few mA and cannot power a flashlight directly.
+# Free pins: avoid 2/3 (I2C), 5/6 (ultrasonic), 12/13 (servos).
+FLASHLIGHT_PIN = None          # BCM number, e.g. 26 (physical pin 37)
+# Most MOSFET boards switch on with HIGH. Many relay modules switch on with
+# LOW: set False for those, or "off" would light it.
+FLASHLIGHT_ACTIVE_HIGH = True
+
 # WiFi interface to monitor for signal strength
 WIFI_INTERFACE = os.getenv("WIFI_INTERFACE", "wlan0")
 
@@ -302,6 +312,7 @@ battery_level     = 100.0   # percent, meaningless until BATTERY_MONITORED
 battery_voltage   = None    # volts, None until first successful read
 BATTERY_MONITORED = False
 
+flashlight_on    = False   # last state written to FLASHLIGHT_PIN
 servo_pan        = 90      # current pan angle (degrees)
 servo_tilt_angle = 90      # current tilt angle (degrees)
 obstacle_logged  = False   # de-bounce flag for obstacle alerts

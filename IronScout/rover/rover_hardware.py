@@ -121,6 +121,7 @@ def setup_gpio():
     chassis's driver is an I2C device, set up by setup_motors() instead.
     """
     if not GPIO_AVAILABLE:
+        setup_flashlight()      # only to log, once, why it is unavailable
         return None, None
 
     GPIO.setmode(GPIO.BCM)
@@ -131,9 +132,107 @@ def setup_gpio():
     GPIO.setup(cfg.US_ECHO, GPIO.IN)
 
     pan, tilt = _open_servos()
+    setup_flashlight()
 
     print("[OK] GPIO initialized.")
     return pan, tilt
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Flashlight
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# One GPIO output (cfg.FLASHLIGHT_PIN). Not wired yet, so everything here
+# must cope with no pin: the rover logs it once and reports "not
+# available", and nothing raises. set_flashlight(False) is called from the
+# deadman and the disconnect handlers, which must carry on regardless.
+
+_flashlight_ready    = False
+_flashlight_warned   = False
+_flashlight_listener = None     # rover_network reports changes to the server
+# Pins other parts of the rover already use (BCM) are added in
+# setup_flashlight(); I2C is fixed.
+_FLASHLIGHT_TAKEN = {2: 'I2C SDA', 3: 'I2C SCL'}
+
+
+def _flashlight_unavailable(reason):
+    global _flashlight_warned
+    if not _flashlight_warned:
+        _flashlight_warned = True
+        print(f"[WARN] Flashlight not available: {reason}.")
+
+
+def _flashlight_level(on):
+    lit = on if cfg.FLASHLIGHT_ACTIVE_HIGH else not on
+    return GPIO.HIGH if lit else GPIO.LOW
+
+
+def setup_flashlight():
+    """Configure the flashlight pin with the light off. Returns True if the
+    flashlight can be used."""
+    global _flashlight_ready
+    _flashlight_ready = False
+    cfg.flashlight_on = False
+    pin = cfg.FLASHLIGHT_PIN
+    if pin is None:
+        _flashlight_unavailable("FLASHLIGHT_PIN is not set in rover_config.py")
+        return False
+    if not GPIO_AVAILABLE:
+        _flashlight_unavailable("RPi.GPIO is not installed")
+        return False
+    taken = dict(_FLASHLIGHT_TAKEN)
+    taken.update({cfg.US_TRIG: 'ultrasonic TRIG', cfg.US_ECHO: 'ultrasonic ECHO',
+                  cfg.SERVO_PAN_PIN: 'pan servo', cfg.SERVO_TILT_PIN: 'tilt servo'})
+    if pin in taken:
+        _flashlight_unavailable(f"FLASHLIGHT_PIN {pin} is already the {taken[pin]} pin")
+        return False
+    try:
+        # initial= sets the level as the pin becomes an output, so an
+        # active-low relay never clicks on for a moment at boot.
+        GPIO.setup(pin, GPIO.OUT, initial=_flashlight_level(False))
+    except Exception as e:
+        _flashlight_unavailable(f"could not set up GPIO {pin} ({e})")
+        return False
+    _flashlight_ready = True
+    print(f"[OK] Flashlight on GPIO {pin} "
+          f"(on = {'HIGH' if cfg.FLASHLIGHT_ACTIVE_HIGH else 'LOW'}).")
+    return True
+
+
+def flashlight_available():
+    return _flashlight_ready
+
+
+def set_flashlight_listener(fn):
+    """fn() is called (in its own thread) after the light changes state."""
+    global _flashlight_listener
+    _flashlight_listener = fn
+
+
+def set_flashlight(on):
+    """Switch the flashlight. Returns the state it is in afterwards.
+    Never raises and never waits on the network: the server is told from
+    a separate thread, because a caller may be the deadman."""
+    on = bool(on)
+    if not _flashlight_ready:
+        if on:
+            _flashlight_unavailable("FLASHLIGHT_PIN is not set in rover_config.py")
+        return False
+    try:
+        GPIO.output(cfg.FLASHLIGHT_PIN, _flashlight_level(on))
+    except Exception as e:
+        print(f"[WARN] Flashlight switch failed: {e}")
+        return cfg.flashlight_on
+    changed = cfg.flashlight_on != on
+    cfg.flashlight_on = on
+    if changed:
+        print(f"[OK] Flashlight {'on' if on else 'off'}.")
+        listener = _flashlight_listener
+        if listener is not None:
+            try:
+                threading.Thread(target=listener, name="flashlight-report",
+                                 daemon=True).start()
+            except Exception as e:
+                print(f"[WARN] Could not report flashlight change: {e}")
+    return on
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Motor control
@@ -296,6 +395,10 @@ def motor_watchdog_thread():
             if tripped:
                 print(f"[SAFETY] Deadman tripped — no command for "
                       f"{tripped[1]:.2f}s, stopped '{tripped[0]}'.")
+                # After the STOP, outside the motor lock. set_flashlight
+                # never raises or waits on the network, so it cannot delay
+                # or end this loop.
+                set_flashlight(False)
         except Exception as e:
             print(f"[SAFETY] Watchdog error (still running): {e}")
         time.sleep(cfg.WATCHDOG_INTERVAL)

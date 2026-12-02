@@ -32,3 +32,10 @@ ultralytics==8.4.56
 opencv-python==4.13.0.92
 numpy==2.4.4
 requests==2.31.0
+
+# Recording encoder (server/recorder.py). Bundles an ffmpeg binary with
+# libx264, so recordings are H.264 at constant quality: ~22–32 MB per
+# 10 minutes instead of 173 MB from OpenCV's own H.264 writer, whose Media
+# Foundation backend ignores quality settings. Optional at runtime: without
+# it the recorder falls back to the OpenCV writer.
+imageio-ffmpeg==0.8.2

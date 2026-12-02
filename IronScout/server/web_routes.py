@@ -32,6 +32,8 @@ def register_routes(main):
     import recorder
     import camera as cam
     import yolo
+    import list_params
+    import low_light
 
     app = main.app
     login_required = main.login_required
@@ -221,14 +223,6 @@ def register_routes(main):
     MISSIONS_PER_PAGE = 20
     REPORTS_PER_PAGE  = 12        # report cards: 2, 3 or 4 per row all divide 12
     MISSION_STATUSES  = ('Active', 'Completed')
-    MAX_SEARCH_LEN    = 100
-
-    def _valid_date(text):
-        """'YYYY-MM-DD' from a date input, or '' if it is not a real date."""
-        try:
-            return datetime.date.fromisoformat(text).isoformat()
-        except (TypeError, ValueError):
-            return ''
 
     # Same rule as the report's own detection list (mission_report), so a
     # card's count matches the report it opens.
@@ -239,23 +233,17 @@ def register_routes(main):
         """One page of missions matching the request's filters.
 
         Returns (rows, f): f holds the cleaned filter values for the form,
-        the paging numbers, and `args` — the active filters only, for
-        building page links that keep them."""
-        q = (args.get('q') or '').strip()[:MAX_SEARCH_LEN]
-        status = args.get('status', '') if only_status is None else ''
-        if status not in MISSION_STATUSES:
-            status = ''
-        date_from = _valid_date(args.get('from'))
-        date_to = _valid_date(args.get('to'))
-        sort = 'oldest' if args.get('sort') == 'oldest' else 'newest'
-        # Reports page: only missions where something was (or wasn't) found.
-        found = args.get('found', '') if with_counts else ''
-        if found not in ('yes', 'no'):
-            found = ''
-        try:
-            page = max(1, int(args.get('page', 1)))
-        except (TypeError, ValueError):
-            page = 1
+        the paging numbers, `args` — the active filters only, for building
+        page links that keep them — and `errors`, the messages for any
+        invalid parameter (list_params.py). With errors no rows are loaded
+        and the caller answers 400."""
+        v, errors = list_params.parse_list_args(
+            args, per_page,
+            statuses=MISSION_STATUSES if only_status is None else (),
+            allow_found=with_counts)
+        q, status, sort, found = v['q'], v['status'], v['sort'], v['found']
+        date_from, date_to = v['from'], v['to']
+        page, per_page = v['page'], v['per_page']
 
         where, params = [], []
         if only_status:
@@ -298,28 +286,34 @@ def register_routes(main):
                        " AND v.DetectedObject IS NOT NULL AND v.Category='person') AS PersonCount"
                        ", CAST(ROUND((julianday(m.EndTime) - julianday(m.StartTime)) * 86400) AS INTEGER) AS DurationS")
                       if with_counts else "")
-        conn = get_db()
-        total = conn.execute("SELECT COUNT(*)" + sql_from, params).fetchone()[0]
-        pages = max(1, -(-total // per_page))
-        page = min(page, pages)           # e.g. a bookmarked page 9 after deletions
-        rows = conn.execute(
-            "SELECT m.*, r.Name as RoverName" + extra_cols + sql_from
-            + f" ORDER BY m.StartTime {order}, m.Mission_ID {order} LIMIT ? OFFSET ?",
-            params + [per_page, (page - 1) * per_page]
-        ).fetchall()
-        conn.close()
+        if errors:
+            rows, total, pages, page = [], 0, 1, 1
+        else:
+            conn = get_db()
+            total = conn.execute("SELECT COUNT(*)" + sql_from, params).fetchone()[0]
+            pages = max(1, -(-total // per_page))
+            page = min(page, pages)           # e.g. a bookmarked page 9 after deletions
+            rows = conn.execute(
+                "SELECT m.*, r.Name as RoverName" + extra_cols + sql_from
+                + f" ORDER BY m.StartTime {order}, m.Mission_ID {order} LIMIT ? OFFSET ?",
+                params + [per_page, (page - 1) * per_page]
+            ).fetchall()
+            conn.close()
 
         active_args = {k: v for k, v in
                        (('q', q), ('status', status), ('from', date_from),
-                        ('to', date_to), ('found', found), ('sort', 'oldest' if sort == 'oldest' else ''))
+                        ('to', date_to), ('found', found), ('sort', 'oldest' if sort == 'oldest' else ''),
+                        # A chosen page size stays in the page links.
+                        ('per_page', per_page if (args.get('per_page') or '').strip() else ''))
                        if v}
         f = {
             'q': q, 'status': status, 'from': date_from, 'to': date_to, 'sort': sort, 'found': found,
             'page': page, 'pages': pages, 'total': total, 'per_page': per_page,
             'first': (page - 1) * per_page + 1 if total else 0,
             'last': min(page * per_page, total),
-            'filtered': any(k in active_args for k in ('q', 'status', 'from', 'to', 'found')),
+            'filtered': bool(errors) or any(k in active_args for k in ('q', 'status', 'from', 'to', 'found')),
             'args': active_args,
+            'errors': errors,
         }
         return rows, f
 
@@ -339,7 +333,7 @@ def register_routes(main):
             active_missions=get_active_missions_count(),
             operator_name=session_obj.get('name'),
             operator_role=session_obj.get('role')
-        )
+        ), 400 if f['errors'] else 200
 
     @app.route('/monitor/<int:mission_id>')
     @login_required
@@ -374,7 +368,7 @@ def register_routes(main):
             active_missions=get_active_missions_count(),
             operator_name=session_obj.get('name'),
             operator_role=session_obj.get('role')
-        )
+        ), 400 if f['errors'] else 200
 
     @app.route('/admin')
     @login_required
@@ -477,6 +471,7 @@ def register_routes(main):
         if is_current:
             main._active_mission_id = None
             main.release_control()
+            main.flashlight_off('mission ended')
         # Emitted before stop_recorder(), which can block for up to 5 s
         # finalising the file — the rover stops its motors on this event.
         main.socketio.emit('mission_ended', {'mission_id': mission_id})
@@ -833,6 +828,25 @@ def register_routes(main):
     # stalled YOLO thread and would mark a person who has since moved.
     DETECTION_MAX_AGE_S = 1.5
 
+    # Low-light result for the newest frame, shared by every viewer: the
+    # darkness check and the enhancement run once per rover frame, not once
+    # per open page. Filled by whichever viewer thread gets there first —
+    # never by the camera thread, which only decodes, so turning this on
+    # cannot slow the frame buffer that YOLO and the recorder read.
+    _enhanced = {'seq': None, 'frame': None, 'jpeg': None}
+    _enhanced_lock = threading.Lock()
+
+    def _enhanced_for(seq, frame):
+        """(frame, jpeg) brightened for this frame, or (None, None) when the
+        frame is bright enough to send as it is."""
+        with _enhanced_lock:
+            if _enhanced['seq'] != seq:
+                out, changed = low_light.maybe_enhance(frame)
+                jpeg = (cv2.imencode('.jpg', out, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+                        if changed else None)
+                _enhanced.update(seq=seq, frame=out if changed else None, jpeg=jpeg)
+            return _enhanced['frame'], _enhanced['jpeg']
+
     @app.route('/annotated_feed')
     @login_required
     def annotated_feed():
@@ -848,7 +862,10 @@ def register_routes(main):
         draw it is the rover's own JPEG, passed through untouched; only a
         frame that needs boxes is decoded and re-encoded. Re-encoding every
         frame for every viewer, plus a fixed 33 ms sleep after that work,
-        capped the feed at ~12 fps on this laptop."""
+        capped the feed at ~12 fps on this laptop.
+
+        With low-light enhancement on, a dark frame is sent brightened (the
+        same picture YOLO gets); a bright one still passes through."""
         def generate():
             last_seq = None
             while True:
@@ -866,15 +883,19 @@ def register_routes(main):
                     continue
                 last_seq = seq
 
+                enh_frame = enh_jpeg = None
+                if main.low_light_enabled:
+                    enh_frame, enh_jpeg = _enhanced_for(seq, frame)
+
                 with cam.detections_lock:
                     fresh = time.monotonic() - cam.detections_at <= DETECTION_MAX_AGE_S
                     boxes = list(cam.detections) if fresh else []
                 if boxes:
-                    img = frame.copy()
+                    img = (enh_frame if enh_frame is not None else frame).copy()
                     yolo.draw_detections(img, boxes)
                     payload = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 else:
-                    payload = raw_jpeg
+                    payload = enh_jpeg or raw_jpeg
 
                 yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + payload + b'\r\n')
 

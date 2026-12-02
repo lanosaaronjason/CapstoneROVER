@@ -141,6 +141,76 @@ def register_socket_handlers(main):
 
     main.release_control = release_control
 
+    # ─────────────────────────────────────────────────────────────────────
+    # Flashlight and low-light enhancement
+    # ─────────────────────────────────────────────────────────────────────
+    # The flashlight is switched on the rover; the server only relays, and
+    # shows every page what the rover last reported (main.flashlight_state).
+    # It goes off on E-STOP, when the driving page disconnects and when the
+    # mission ends. The rover also switches it off by itself on a deadman
+    # trip, a lost server link and mission end, so it never depends on this
+    # server alone.
+
+    def _broadcast_flashlight(to=None):
+        socketio.emit('flashlight_status', dict(main.flashlight_state),
+                      to=to or main.BROWSER_ROOM)
+
+    def flashlight_off(reason):
+        """Tell the rover to switch the light off. Sent even when the last
+        report said off: a report can be lost, an extra OFF costs nothing."""
+        socketio.emit('flashlight', {'on': False}, to=main.ROVER_ROOM)
+        if main.flashlight_state.get('on'):
+            print(f"[SAFETY] Flashlight off ({reason}).")
+
+    main.flashlight_off = flashlight_off
+
+    def _low_light_payload():
+        return {'enabled': bool(main.low_light_enabled)}
+
+    @socketio.on('set_low_light')
+    def on_set_low_light(data=None):
+        """Any logged-in operator: it changes the picture, not the rover."""
+        if _role() != 'operator' or not isinstance(data, dict):
+            return
+        enabled = data.get('enabled') is True
+        changed = main.low_light_enabled != enabled
+        main.low_light_enabled = enabled
+        if changed:
+            print(f"[YOLO] Low-light enhancement {'ON' if enabled else 'OFF'} "
+                  f"(by {socket_labels.get(request.sid, 'Operator')}).")
+        socketio.emit('low_light_status', _low_light_payload(), to=main.BROWSER_ROOM)
+
+    @socketio.on('set_flashlight')
+    def on_set_flashlight(data=None):
+        """Only the operator who has driving control may switch it."""
+        if _role() != 'operator' or not isinstance(data, dict):
+            return
+        on = data.get('on') is True
+        with control_lock:
+            is_driver = control['sid'] == request.sid
+        if not is_driver:
+            socketio.emit('control_denied', {'holder': control['label'],
+                                             'estop': control['estop'],
+                                             'action': 'flashlight'}, to=request.sid)
+            return
+        if on and not _for_active_mission(data):
+            return
+        if on and not main.flashlight_state.get('available'):
+            _broadcast_flashlight(to=request.sid)     # button shows "not available"
+            return
+        socketio.emit('flashlight', {'on': on}, to=main.ROVER_ROOM)
+        # The pages update when the rover reports the new state back
+        # (flashlight_state below), so a button never shows a light that
+        # did not actually switch.
+
+    @socketio.on('flashlight_state')
+    def on_flashlight_state(data=None):
+        if _role() != 'rover' or not isinstance(data, dict):
+            return
+        main.flashlight_state = {'available': data.get('available') is True,
+                                 'on': data.get('on') is True}
+        _broadcast_flashlight()
+
     @socketio.on('take_control')
     def on_take_control(data=None):
         if _role() != 'operator' or not _for_active_mission(data or {}):
@@ -160,6 +230,7 @@ def register_socket_handlers(main):
         by = socket_labels.get(request.sid, 'Operator')
         _stop_rover()
         socketio.emit('camera_command', {'command': 'CAM_STOP'}, to=main.ROVER_ROOM)
+        flashlight_off('E-STOP')
         with control_lock:
             control.update(sid=None, label=None, estop=True, estop_by=by)
         _broadcast_control()
@@ -226,6 +297,7 @@ def register_socket_handlers(main):
                 control['sid'], control['label'] = None, None
         if was_driver:
             _stop_rover()
+            flashlight_off('driving page disconnected')
             _broadcast_control()
         # Only the rover's own disconnect should tell browsers it went
         # offline — a browser tab closing is not a rover outage. Nor is an
@@ -233,6 +305,9 @@ def register_socket_handlers(main):
         # on a new one: that used to show ROVER OFFLINE on a live rover.
         if role == 'rover' and 'rover' not in socket_roles.values():
             socketio.emit('rover_status', {'online': False}, to=main.BROWSER_ROOM)
+            # No rover, no flashlight (it switches itself off on a lost link).
+            main.flashlight_state = {'available': False, 'on': False}
+            _broadcast_flashlight()
 
     # ─────────────────────────────────────────────────────────────────────
     # Room membership
@@ -249,6 +324,8 @@ def register_socket_handlers(main):
         socketio.emit('rover_status', {'online': 'rover' in socket_roles.values()},
                       to=request.sid)
         socketio.emit('control_status', _control_payload(), to=request.sid)
+        socketio.emit('low_light_status', _low_light_payload(), to=request.sid)
+        _broadcast_flashlight(to=request.sid)
         # Acknowledgement for the joining browser only — without `to` this
         # was broadcast to every client, the rover included.
         socketio.emit('joined', {'room': main.BROWSER_ROOM}, to=request.sid)

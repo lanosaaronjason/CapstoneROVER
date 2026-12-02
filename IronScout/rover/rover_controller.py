@@ -150,6 +150,7 @@ def main():
             print(f"[WARN] STOP failed on shutdown ({e}) — closing driver anyway.")
         if motors is not None:
             motors.close()
+        hw.set_flashlight(False)
         if GPIO_AVAILABLE:
             for pwm in [pwm_pan, pwm_tilt]:
                 if pwm:

@@ -22,6 +22,7 @@ import requests
 import socketio as sio_client
 
 import rover_config as cfg
+import rover_hardware as hw
 from rover_hardware import execute_command
 
 FORWARD_COMMANDS = ('FORWARD', 'FORWARD_LEFT', 'FORWARD_RIGHT')
@@ -42,12 +43,14 @@ sio = sio_client.Client(
 def connect():
     print("[WS] Connected to server.")
     sio.emit('join_rover', {'mission_id': cfg.MISSION_ID})
+    emit_flashlight_state()     # the Monitor's button needs "available" or not
 
 @sio.event
 def disconnect():
     # Fast path only: fires on a clean close (e.g. server stopped). A silent
     # WiFi drop can take much longer to detect; motor_watchdog_thread covers that.
     execute_command("STOP", speed=0)
+    hw.set_flashlight(False)
     print("[WS] Disconnected — motors stopped, will reconnect.")
 
 @sio.on('mission_ended')
@@ -55,6 +58,7 @@ def on_mission_ended(data):
     if data.get('mission_id') == cfg.MISSION_ID:
         print("[WS] Mission ended. Waiting for next mission...")
         execute_command("STOP", speed=0)
+        hw.set_flashlight(False)
         cfg.MISSION_ID = None
         threading.Thread(target=_wait_for_next_mission, daemon=True).start()
 
@@ -84,6 +88,15 @@ def on_camera_command(data):
     elif cmd == 'CAM_UP':    cfg.servo_tilt_angle = max(0,   cfg.servo_tilt_angle - step)
     elif cmd == 'CAM_DOWN':  cfg.servo_tilt_angle = min(180, cfg.servo_tilt_angle + step)
 
+@sio.on('flashlight')
+def on_flashlight(data):
+    # The server only forwards this from the operator who has driving
+    # control (socket_handlers.on_set_flashlight).
+    on = bool(data.get('on')) if isinstance(data, dict) else False
+    hw.set_flashlight(on)
+    if not hw.flashlight_available():
+        emit_flashlight_state()     # tell the page why nothing happened
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Telemetry emission
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -97,6 +110,18 @@ def emit_telemetry(sensor_type, value, alert=False):
             'value':       value,
             'alert':       alert,
         })
+
+def emit_flashlight_state():
+    """Report the flashlight to the server. Also called by rover_hardware
+    (in its own thread) whenever the light changes, e.g. on a deadman trip."""
+    if sio.connected:
+        try:
+            sio.emit('flashlight_state', {'available': hw.flashlight_available(),
+                                          'on': bool(cfg.flashlight_on)})
+        except Exception as e:
+            print(f"[WS] Could not report flashlight state: {e}")
+
+hw.set_flashlight_listener(emit_flashlight_state)
 
 def emit_network_status(data):
     """Emit network health payload to the Flask server via WebSocket."""

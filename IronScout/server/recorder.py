@@ -13,14 +13,30 @@ what the camera saw, without YOLO bounding boxes burned in.
 Each MP4 is written alongside a JSON sidecar of the same name holding the
 wall-clock instant of its first frame. The report page needs that instant
 to line detection markers up with the footage — see _record_stream().
+
+Encoder
+-------
+H.264 through the ffmpeg binary bundled with imageio-ffmpeg (libx264,
+quality-based CRF). OpenCV's own H.264 on Windows goes through Media
+Foundation, which ignores every quality setting and writes a fixed
+~2.3 Mbit/s at 640x480/15fps: 173 MB per 10 minutes. libx264 at CRF 26
+measured 22–32 MB per 10 minutes on real mission footage, people and the
+on-screen text still readable. If the bundled ffmpeg is missing or fails,
+recording falls back to the old OpenCV writer rather than not recording.
 """
 
 import os
 import json
 import time
 import datetime
+import subprocess
 import threading
 import cv2
+
+try:
+    import imageio_ffmpeg
+except ImportError:          # optional: without it, the OpenCV writer is used
+    imageio_ffmpeg = None
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Thread control
@@ -55,6 +71,165 @@ FRAME_INTERVAL_S = 1.0 / RECORDING_FPS
 CHECKPOINT_FRAMES    = int(RECORDING_FPS)
 SIDECAR_EVERY_FRAMES = CHECKPOINT_FRAMES * 5
 
+# libx264 settings. CRF is constant quality: a still scene costs almost
+# nothing, a busy one more. 26 keeps faces and hands readable (compared
+# frame by frame against the old files); 28 was smaller still but softer.
+# A keyframe every 2 s lets the report's markers seek straight to the
+# right moment, and bounds what a crash can lose (see FRAGMENTED below).
+RECORDING_CRF    = 26
+RECORDING_PRESET = 'veryfast'     # ~20% of one core at 640x480/15fps
+KEYFRAME_EVERY   = int(RECORDING_FPS * 2)
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Writers
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Both have write(frame) / release() and a name for the log.
+
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # no console flash on Windows
+_ffmpeg_ok = None              # None = not checked yet; then the exe path or False
+_ffmpeg_lock = threading.Lock()
+
+
+def _ffmpeg_exe():
+    """Path of a working ffmpeg with libx264, or None. Checked once per run
+    by encoding one tiny frame, so a broken install is found before a
+    mission depends on it, not halfway through one."""
+    global _ffmpeg_ok
+    with _ffmpeg_lock:
+        if _ffmpeg_ok is None:
+            _ffmpeg_ok = False
+            if imageio_ffmpeg is None:
+                print("[VIDEO] imageio-ffmpeg not installed — using OpenCV's "
+                      "H.264 writer (about 6x larger files).")
+            else:
+                try:
+                    exe = imageio_ffmpeg.get_ffmpeg_exe()
+                    subprocess.run(
+                        [exe, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+                         '-i', 'color=size=64x64:rate=1', '-frames:v', '1',
+                         '-c:v', 'libx264', '-f', 'null', '-'],
+                        check=True, timeout=20, capture_output=True, creationflags=_NO_WINDOW)
+                    _ffmpeg_ok = exe
+                except Exception as e:
+                    print(f"[VIDEO] Bundled ffmpeg/libx264 not usable ({e}) — "
+                          f"using OpenCV's H.264 writer.")
+        return _ffmpeg_ok or None
+
+
+class _FfmpegWriter:
+    """libx264 in a separate ffmpeg process, fed raw BGR frames on stdin.
+
+    The file is written as fragmented MP4, which stays playable up to the
+    last keyframe if the server is killed mid-mission. The old writer only
+    wrote its index on release(), so a crash left a file no player could
+    open (2 of the last 8 recordings). On a clean release() it is rewritten
+    once as an ordinary MP4 with its index at the front (+faststart), which
+    is what lets the report page seek without downloading the whole file.
+    The encoding runs in ffmpeg's process, off this server's Python threads.
+    """
+    is_ffmpeg = True
+
+    def __init__(self, exe, path, fps, size):
+        self.exe, self.path = exe, path
+        w, h = size
+        self.name = f"H.264 libx264 CRF {RECORDING_CRF}"
+        self.proc = subprocess.Popen(
+            [exe, '-hide_banner', '-loglevel', 'error', '-y',
+             '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{w}x{h}', '-r', f'{fps}',
+             '-i', '-', '-an',
+             '-c:v', 'libx264', '-preset', RECORDING_PRESET, '-crf', str(RECORDING_CRF),
+             '-g', str(KEYFRAME_EVERY), '-pix_fmt', 'yuv420p',   # yuv420p: what browsers decode
+             '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+             # Write each fragment out as it is made. Without this ffmpeg
+             # held them in its output buffer: a killed recording was 28
+             # bytes on disk however long it had run.
+             '-flush_packets', '1',
+             path],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW)
+        # ffmpeg's error output, read continuously so a chatty error can
+        # never fill the pipe and stall the encoder.
+        threading.Thread(target=self._log_stderr, name="ffmpeg-log", daemon=True).start()
+
+    def _log_stderr(self):
+        for line in iter(self.proc.stderr.readline, b''):
+            print(f"[VIDEO] ffmpeg: {line.decode('utf-8', 'replace').rstrip()}")
+
+    def write(self, frame):
+        """Raises OSError if ffmpeg has gone away."""
+        self.proc.stdin.write(frame.tobytes())
+
+    def release(self):
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        if self.proc.returncode == 0:
+            self._faststart()
+
+    def _faststart(self):
+        tmp = os.path.splitext(self.path)[0] + '.remux.part'   # not *.mp4: never picked as the recording
+        try:
+            subprocess.run(
+                [self.exe, '-hide_banner', '-loglevel', 'error', '-y', '-i', self.path,
+                 '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', tmp],
+                check=True, timeout=60, capture_output=True, creationflags=_NO_WINDOW)
+            os.replace(tmp, self.path)
+        except Exception as e:
+            # The fragmented file is complete and plays; it just seeks slower.
+            print(f"[VIDEO] Kept the fragmented MP4 (could not rewrite it: {e}).")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+class _OpenCvWriter:
+    """The original writer: OpenCV avc1 (Media Foundation on Windows)."""
+    is_ffmpeg = False
+    name = "H.264 OpenCV/Media Foundation (fallback)"
+
+    def __init__(self, vw):
+        self.vw = vw
+
+    def write(self, frame):
+        self.vw.write(frame)
+
+    def release(self):
+        self.vw.release()
+
+
+def _open_writer(path, fps, size, use_ffmpeg=True):
+    """libx264 if available, else the OpenCV writer. None if neither opens."""
+    if use_ffmpeg:
+        exe = _ffmpeg_exe()
+        if exe:
+            try:
+                return _FfmpegWriter(exe, path, fps, size)
+            except Exception as e:
+                print(f"[VIDEO] Could not start ffmpeg ({e}) — using OpenCV's H.264 writer.")
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"avc1"), fps, size)
+    if vw.isOpened():
+        return _OpenCvWriter(vw)
+    vw.release()
+    return None
+
+
+def _unique_path(path):
+    """path, or path with _2, _3... if a file of that name exists (a fallback
+    file can start within the same second as the one that failed)."""
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(path):
+        path = f"{base}_{n}{ext}"
+        n += 1
+    return path
+
 
 def _write_sidecar(meta_path, payload):
     """Write the recording's timeline metadata beside the MP4.
@@ -74,8 +249,11 @@ def _write_sidecar(meta_path, payload):
         print(f"[VIDEO] Could not write recording metadata: {e}")
 
 
-def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
+def _record_stream(mission_id, recordings_dir, camera_module, stop_event, use_ffmpeg=True):
     """Write raw frames to an MP4 file until this recording's stop_event is set.
+
+    Returns True if the ffmpeg encoder died mid-recording: the file so far
+    is kept, and the caller carries on in a new file with the OpenCV writer.
 
     Timeline guarantee
     ------------------
@@ -96,12 +274,13 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
         mission_id      : active mission ID (used in filename)
         recordings_dir  : directory path to save the MP4
         camera_module   : the camera module (camera.py) for frame buffer access
+        use_ffmpeg      : False to go straight to the OpenCV writer
     """
     ts        = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    vpath     = os.path.join(recordings_dir, f"mission_{mission_id}_{ts}.mp4")
+    vpath     = _unique_path(os.path.join(recordings_dir, f"mission_{mission_id}_{ts}.mp4"))
     meta_path = os.path.splitext(vpath)[0] + ".json"
-    fourcc    = cv2.VideoWriter_fourcc(*"avc1")
     writer    = None
+    encoder_failed = False
     last_frame     = None    # most recent real frame, repeated across gaps
     started_at     = None    # wall-clock of the first written frame
     frames_written = 0
@@ -172,22 +351,31 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
 
             if writer is None:
                 h, w = frame.shape[:2]
-                writer = cv2.VideoWriter(vpath, fourcc, RECORDING_FPS, (w, h))
-                if not writer.isOpened():
-                    # A missing avc1/H.264 encoder lands here. Say so once and
-                    # keep the thread alive rather than dying silently and
-                    # leaving the mission with no footage and no explanation.
+                writer = _open_writer(vpath, RECORDING_FPS, (w, h), use_ffmpeg)
+                if writer is None:
+                    # No encoder at all lands here. Say so and keep the
+                    # thread alive rather than dying silently and leaving
+                    # the mission with no footage and no explanation.
                     print(f"[VIDEO] ERROR: could not open a writer for {vpath} "
-                          f"(is the avc1/H.264 encoder available?)")
-                    writer = None
+                          f"(no usable H.264 encoder)")
                     time.sleep(1)
                     continue
                 started_at = datetime.datetime.now()
                 timeline.append([0, started_at.isoformat(timespec='milliseconds')])
-                print(f"[VIDEO] Writer ready {w}x{h} @ {RECORDING_FPS:.0f}fps")
+                print(f"[VIDEO] Writer ready {w}x{h} @ {RECORDING_FPS:.0f}fps — {writer.name}")
                 _write_sidecar(meta_path, meta())
 
-            writer.write(frame)
+            try:
+                writer.write(frame)
+            except OSError as e:
+                if not writer.is_ffmpeg:
+                    raise
+                # ffmpeg exited (crashed, killed, disk full). Ending here
+                # would leave the rest of the mission unrecorded.
+                print(f"[VIDEO] Encoder stopped mid-recording ({e}) — "
+                      f"continuing in a new file with OpenCV's writer.")
+                encoder_failed = True
+                break
             frames_written += 1
             if frames_written % CHECKPOINT_FRAMES == 0:
                 timeline.append([frames_written,
@@ -212,7 +400,10 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
         print(f"[VIDEO] Recorder error: {e}")
     finally:
         if writer:
-            writer.release()
+            try:
+                writer.release()
+            except Exception as e:
+                print(f"[VIDEO] Error closing {vpath}: {e}")
             print(f"[VIDEO] Saved → {vpath} "
                   f"({frames_written / RECORDING_FPS:.1f}s, "
                   f"{held_frames} held frames)")
@@ -222,6 +413,16 @@ def _record_stream(mission_id, recordings_dir, camera_module, stop_event):
                 _write_sidecar(meta_path, meta(final=True))
         else:
             print("[VIDEO] Nothing saved — no frames received.")
+    return encoder_failed
+
+
+def _recorder_main(mission_id, recordings_dir, camera_module, stop_event):
+    """Record until stopped. If the ffmpeg encoder dies, carry on in a new
+    file with the OpenCV writer (the report shows the newest file)."""
+    use_ffmpeg = True
+    while _record_stream(mission_id, recordings_dir, camera_module, stop_event, use_ffmpeg) \
+            and not stop_event.is_set():
+        use_ffmpeg = False
 
 
 def start_recorder(mission_id, recordings_dir, camera_module):
@@ -232,7 +433,7 @@ def start_recorder(mission_id, recordings_dir, camera_module):
     stop_recorder()
     _recorder_stop = threading.Event()
     _recorder_thread = threading.Thread(
-        target=_record_stream,
+        target=_recorder_main,
         args=(mission_id, recordings_dir, camera_module, _recorder_stop),
         name=f"recorder-{mission_id}",
         daemon=True

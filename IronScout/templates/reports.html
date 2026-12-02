@@ -51,7 +51,7 @@
     {{ lc.pagination('reports', f) }}
     {% elif f.filtered %}
     <div class="empty-state large">
-      <p>No reports match these filters.</p>
+      <p>{% if f.errors %}Fix the filter above to see reports.{% else %}No reports match these filters.{% endif %}</p>
       <a class="btn-outline" href="{{ url_for('reports') }}">Clear filters</a>
     </div>
     {% else %}

@@ -40,7 +40,8 @@ fake_gpio.HIGH, fake_gpio.LOW = 1, 0
 fake_gpio.pins = {}
 fake_gpio.setmode = lambda mode: None
 fake_gpio.setwarnings = lambda flag: None
-fake_gpio.setup = lambda pin, mode: fake_gpio.pins.setdefault(pin, 0)
+# initial= is what real RPi.GPIO accepts to set an output's level at setup.
+fake_gpio.setup = lambda pin, mode, initial=0: fake_gpio.pins.__setitem__(pin, int(bool(initial)))
 fake_gpio.output = lambda pin, val: fake_gpio.pins.__setitem__(pin, int(bool(val)))
 fake_gpio.input = lambda pin: 0
 fake_gpio.cleanup = lambda: None

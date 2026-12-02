@@ -37,6 +37,7 @@ import threading
 import sqlite3
 import cv2
 
+import low_light
 import part_grouping as pg
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -199,7 +200,7 @@ def _raw_detections(results):
 
 
 def yolo_run(camera_module, get_active_mission_id_fn, get_db_fn,
-             socketio, browser_room, detections_dir):
+             socketio, browser_room, detections_dir, get_low_light_fn=None):
     """Main YOLO inference loop.
 
     Args:
@@ -209,6 +210,8 @@ def yolo_run(camera_module, get_active_mission_id_fn, get_db_fn,
         socketio                : Flask-SocketIO instance
         browser_room            : Socket.IO room name for browsers
         detections_dir          : path to save detection JPEGs
+        get_low_light_fn        : callable → True when low-light enhancement
+                                  is switched on (app.low_light_enabled)
     """
     if not YOLO_AVAILABLE:
         print("[YOLO] Model not loaded — detection disabled.")
@@ -247,6 +250,11 @@ def yolo_run(camera_module, get_active_mission_id_fn, get_db_fn,
             continue
 
         try:
+            # Low light: YOLO sees the brightened copy, and the detection
+            # photo below is drawn on it, so the operator sees what YOLO saw.
+            # This is the thread's own copy; the recorder keeps the raw frame.
+            if get_low_light_fn is not None and get_low_light_fn():
+                frame, _ = low_light.maybe_enhance(frame)
             results = model(frame, **infer_kwargs)
             now     = time.time()
             groups  = pg.group_detections(_raw_detections(results), MODEL_MODE)
@@ -278,7 +286,7 @@ def yolo_run(camera_module, get_active_mission_id_fn, get_db_fn,
 
 
 def start_yolo(camera_module, get_active_mission_id_fn, get_db_fn,
-               socketio, browser_room, detections_dir):
+               socketio, browser_room, detections_dir, get_low_light_fn=None):
     """Start the YOLO inference thread. No-op if already running."""
     global _yolo_thread
     if _yolo_thread and _yolo_thread.is_alive():
@@ -287,7 +295,7 @@ def start_yolo(camera_module, get_active_mission_id_fn, get_db_fn,
     _yolo_thread = threading.Thread(
         target=yolo_run,
         args=(camera_module, get_active_mission_id_fn, get_db_fn,
-              socketio, browser_room, detections_dir),
+              socketio, browser_room, detections_dir, get_low_light_fn),
         name="yolo",
         daemon=True
     )

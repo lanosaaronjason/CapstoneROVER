@@ -33,13 +33,21 @@
   <button type="submit" class="btn-primary btn-sm">Search</button>
   {% if f.filtered %}<a class="btn-outline btn-sm" href="{{ url_for(endpoint) }}">Clear</a>{% endif %}
 </form>
+{% if f.errors %}
+{# Sent with a 400: the list is not shown filtered by a value that was not understood. #}
+<div class="alert alert-error list-error" role="alert">
+  <div>{% for e in f.errors %}{{ e }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+</div>
+{% endif %}
 {%- endmacro %}
 
 {% macro summary(f, noun) -%}
+{% if not f.errors %}
 <div class="list-summary">
   {% if f.total %}Showing {{ f.first }}–{{ f.last }} of {{ '{:,}'.format(f.total) }} {{ noun }}{% if f.filtered %} matching the filters{% endif %}
   {% else %}No {{ noun }}{% if f.filtered %} match the filters{% endif %}{% endif %}
 </div>
+{% endif %}
 {%- endmacro %}
 
 {# Prev · 1 … 4 5 [6] 7 8 … 50 · Next #}

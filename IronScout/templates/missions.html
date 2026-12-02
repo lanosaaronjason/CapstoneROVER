@@ -80,7 +80,7 @@
     {{ lc.pagination('missions', f) }}
     {% elif f.filtered %}
     <div class="empty-state large">
-      <p>No missions match these filters.</p>
+      <p>{% if f.errors %}Fix the filter above to see missions.{% else %}No missions match these filters.{% endif %}</p>
       <a class="btn-outline" href="{{ url_for('missions') }}">Clear filters</a>
     </div>
     {% else %}

@@ -207,6 +207,16 @@ ROVER_STREAM_CANDIDATES = list(dict.fromkeys(filter(None, [
 servo_state        = {'pan': 90, 'tilt': 90}
 _active_mission_id = None   # set when a mission starts, cleared when it ends
 
+# Low-light enhancement (server/low_light.py) for YOLO and the live view.
+# One server-wide setting, so every open Monitor page shows the same state
+# and a reload keeps it. In memory: a server restart turns it off again,
+# which is the unchanged-picture default.
+low_light_enabled = False
+
+# Flashlight as last reported by the rover (rover_hardware.set_flashlight).
+# 'available' stays False until a rover with a configured pin says so.
+flashlight_state = {'available': False, 'on': False}
+
 # Shared secret the rover must present when connecting over Socket.IO.
 # Must match ROVER_AUTH_TOKEN in rover_config.py exactly.
 ROVER_TOKEN_PATH = os.path.join(BASE_DIR, 'rover', '.rover_token')
@@ -263,6 +273,10 @@ socket_operators = {}
 def get_active_mission_id():
     """Callable passed to yolo.py so it can read the current mission ID."""
     return _active_mission_id
+
+def get_low_light_enabled():
+    """Callable passed to yolo.py so it reads the live setting each pass."""
+    return low_light_enabled
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Database helpers
@@ -652,6 +666,7 @@ if __name__ == '__main__':
         camera_module=camera,
         get_active_mission_id_fn=get_active_mission_id,
         get_db_fn=get_db,
+        get_low_light_fn=get_low_light_enabled,
         socketio=socketio,
         browser_room=BROWSER_ROOM,
         detections_dir=DETECTIONS_DIR
